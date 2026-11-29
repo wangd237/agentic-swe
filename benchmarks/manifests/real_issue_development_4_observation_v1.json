@@ -1,0 +1,10 @@
+{
+  "manifest_id": "real_issue_development_4_observation_v1",
+  "source_manifest": "real_issue_full_frozen_20_v1",
+  "tasks": [
+    "benchmarks/tasks/real_issue_full_v1/real_full_anyio_1391.json",
+    "benchmarks/tasks/real_issue_full_v1/real_full_fsspec_2311.json",
+    "benchmarks/tasks/real_issue_full_v1/real_full_fsspec_2456.json",
+    "benchmarks/tasks/real_issue_full_v1/real_full_trio_3261.json"
+  ]
+}

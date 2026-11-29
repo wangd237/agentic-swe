@@ -13,6 +13,7 @@ from app.core.state import AgentState
 _NODE = re.compile(r"^(?P<node>\S+::\S+)\s+(?P<status>PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", re.M)
 _FAILED = re.compile(r"^FAILED\s+(?P<node>\S+::\S+)", re.M)
 _STARTUP = re.compile(r"Plugin already registered under a different name|ERROR collecting|errors? during collection|INTERNALERROR>|UsageError:|pytest: error:", re.I)
+_PYTEST_FINISHED = re.compile(r"(?:^|\n)=*\s*(?:\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)(?:,\s*)?)+\s+in\s+[\d.]+s", re.I)
 
 
 def _test_inputs_fingerprint(repo_path: str | None) -> str | None:
@@ -50,11 +51,12 @@ def record_test_evidence(state: AgentState, result: dict[str, Any], *,
     nodes.update({m["node"]: "failed" for m in _FAILED.finditer(output)})
     nodes.update({m["node"]: "passed" for m in re.finditer(r"^PASSED\s+(?P<node>\S+::\S+)", output, re.M)})
     nodes.update({m["node"]: "error" for m in re.finditer(r"^ERROR\s+(?P<node>\S+::\S+)", output, re.M)})
-    if startup or timed_out or blocked or exit_code is None:
+    command = data.get("command") or data.get("original_command")
+    finished = bool(_PYTEST_FINISHED.search(output)) if command and "pytest" in command else False
+    if startup or timed_out or blocked or exit_code is None or not finished:
         comparable = False
     else:
         comparable = bool(nodes)
-    command = data.get("command") or data.get("original_command")
     fingerprint = _test_inputs_fingerprint(data.get("repo_path"))
     key = json.dumps([scope, command], ensure_ascii=False)
     previous = state.test_observations.get(key) if command else None
@@ -80,7 +82,7 @@ def record_test_evidence(state: AgentState, result: dict[str, Any], *,
         "tool_error_type": error.get("type"), "policy_blocked": blocked,
         "startup_or_collection_signal": startup.group(0) if startup else None,
         "observed_node_outcomes": nodes, "test_delta": delta, "comparison_status": "comparable" if delta is not None else "not_comparable", "comparison_reason": reason,
-        "collection_completed": False if startup else None,
+        "collection_completed": False if startup else (True if finished else None),
         "observed_node_count": len(nodes),
         "diagnostic_output": ((output if len(output) <= 12000 else output[:6000] + "\n...<middle omitted; see raw stdout/stderr>...\n" + output[-6000:]) if output.strip() else error.get("message", "")),
         "diagnostic_truncated": len(output) > 12000,

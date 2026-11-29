@@ -7,6 +7,8 @@ from app.verification.test_feedback import record_test_evidence, evidence_messag
 
 
 def observation(state, output, code=1, scope="full", command="pytest -q", error=None, generation=1, repo_path=None):
+    if isinstance(output, str) and "pytest" in command and " in 0.01s" not in output:
+        output += "\n1 passed in 0.01s" if code == 0 else "\n1 failed in 0.01s"
     return record_test_evidence(state, {
         "ok": code == 0, "data": {"command": command, "exit_code": code, "stdout": output, "repo_path": str(repo_path) if repo_path else None},
         "error": error,
@@ -56,6 +58,17 @@ def test_changed_test_contents_or_nodes_cannot_be_compared(tmp_path):
     test.write_text("second")
     assert observation(state, "PASSED tests/test_a.py::test_a", code=0, repo_path=tmp_path)["test_delta"] is None
     assert observation(state, "PASSED tests/test_a.py::test_a\nPASSED tests/test_a.py::test_b", code=0, repo_path=tmp_path)["test_delta"] is None
+
+
+def test_changed_pytest_configuration_cannot_be_compared(tmp_path):
+    state = AgentState(evidence_reflection=True)
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n")
+    observation(state, "FAILED tests/test_a.py::test_a", repo_path=tmp_path)
+    config.write_text("[pytest]\naddopts = -q\n")
+    evidence = observation(state, "PASSED tests/test_a.py::test_a", code=0, repo_path=tmp_path)
+    assert evidence["comparison_status"] == "not_comparable"
+    assert evidence["test_delta"] is None
 
 
 def test_primary_assertion_and_cleanup_exception_are_both_preserved():
