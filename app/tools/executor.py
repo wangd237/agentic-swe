@@ -331,6 +331,10 @@ class ToolExecutor:
         }
         data = result.get("data", {})
 
+        if tool_name == "run_tests" and "test_observation" in result:
+            from app.verification.test_feedback import evidence_message
+            return evidence_message(result["test_observation"])
+
         if tool_name == "run_tests" and result.get("ok", False):
             payload["data"] = {
                 "exit_code": data.get("exit_code"),

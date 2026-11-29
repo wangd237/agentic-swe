@@ -1093,6 +1093,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                                 scope=str(tool_input.get("verification_scope", "full")),
                                 generation=workspace_generation,
                             )
+                            tool_result["test_observation"] = test_evidence
                         last_test_exit_code = tool_result.get("data", {}).get("exit_code")
                         last_test_summary = tool_result.get("summary", "")
                         policy_blocked = bool(tool_result.get("data", {}).get("policy_blocked"))
@@ -1120,7 +1121,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                             )
                         diff_result_for_failure: dict[str, Any] | None = None
                         failure_summary = tool_result.get("data", {}).get("failure_summary")
-                        if failure_summary and not (test_evidence and is_non_product_signal(test_evidence)):
+                        if failure_summary and not agent_state.evidence_reflection:
                             if last_test_exit_code not in {0, None}:
                                 run_guided_failure_search(failure_summary, source="agent_run_tests")
                             latest_failure_summary = failure_summary
@@ -1237,11 +1238,11 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                             diff_result_for_failure.get("data", {}).get("changed_files", [])
                             if diff_result_for_failure else None
                         )
-                        reflection_message_for_model = "\n\n" + evidence_message(test_evidence, changed_files)
+                        reflection_message_for_model = ""
                         trace.steps.append(TraceStep(
                             step_index=len(trace.steps) + 1, action_type="test_evidence",
                             tool_input={"source": "agent_run_tests"},
-                            observation=reflection_message_for_model,
+                            observation=evidence_message(test_evidence, changed_files),
                             decision="Report observations; leave repair choice to model.",
                             timestamp=self._utc_timestamp(), phase=agent_state.phase,
                             state_snapshot=agent_state.snapshot(), tool_metrics=test_evidence,
