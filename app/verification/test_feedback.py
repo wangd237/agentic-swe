@@ -78,6 +78,7 @@ def record_test_evidence(state: AgentState, result: dict[str, Any], *,
     reason = None if delta is not None else ("no previous comparable observation or test conditions changed")
     evidence = {
         "command": command, "scope": scope, "workspace_generation": generation,
+        **({"probe_id": data.get("probe_id"), "assertion_failed": data.get("assertion_failed", False)} if scope == "probe" else {}),
         "exit_code": exit_code, "timed_out": timed_out,
         "tool_error_type": error.get("type"), "policy_blocked": blocked,
         "startup_or_collection_signal": startup.group(0) if startup else None,
@@ -89,7 +90,7 @@ def record_test_evidence(state: AgentState, result: dict[str, Any], *,
         "log_index": {"stdout_chars": len(as_text(stdout)), "stderr_chars": len(as_text(stderr))},
         "duration_sec": data.get("duration_sec"),
     }
-    if not blocked:
+    if not blocked and scope != "probe":
         state.recovery_active = generation > 0 and not result.get("ok", False)
     return evidence
 

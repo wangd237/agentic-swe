@@ -50,6 +50,10 @@ class ToolPolicy:
     """Small gatekeeper that turns agent phases into enforceable constraints."""
 
     def validate(self, *, state: AgentState, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any] | None:
+        if tool_name == "run_probe":
+            if state.enable_proactive_verification and state.phase in {"reproduce", "localize", "patch", "verify"}:
+                return None
+            return tool_policy_error(tool_name=tool_name, message="Proactive verification is disabled or unavailable in this phase.", tool_input=tool_input)
         if state.weak_constraints:
             if tool_name not in set().union(*ALLOWED_TOOLS_BY_PHASE.values()):
                 return tool_policy_error(tool_name=tool_name, message="Unknown tool.", tool_input=tool_input)
@@ -61,7 +65,7 @@ class ToolPolicy:
         allowed_tools = set(ALLOWED_TOOLS_BY_PHASE[state.phase])
         if self.is_patch_recovery_state(state):
             allowed_tools.update(WRITE_TOOLS)
-        if state.evidence_reflection and state.recovery_active:
+        if (state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active:
             allowed_tools.update(RECOVERY_TOOLS)
         if state.budget_escalation_active and tool_name not in BUDGET_ESCALATION_TOOLS:
             return tool_policy_error(
@@ -139,11 +143,11 @@ class ToolPolicy:
             or state.reproduction_evidence_kind == "weak_static"
         )
         return (
-            (state.phase in {"patch", "localize"} or (state.evidence_reflection and state.recovery_active))
+            (state.phase in {"patch", "localize"} or ((state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active))
             and has_patch_entry_evidence
             and bool(state.localization_candidates)
             and (state.phase == "patch" or ToolPolicy.is_patch_recovery_state(state)
-                 or (state.evidence_reflection and state.recovery_active))
+                 or ((state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active))
         )
 
     @staticmethod

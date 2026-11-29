@@ -45,7 +45,7 @@ def build_tools_for_state(
     )
     if ToolPolicy.is_patch_recovery_state(state):
         visible_tool_names.update({"edit_file", "write_file", "show_diff", "undo"})
-    if state.evidence_reflection and state.recovery_active:
+    if (state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active:
         visible_tool_names.update(RECOVERY_TOOLS)
     if state.workspace_generation <= 0:
         visible_tool_names.discard("undo")
@@ -57,6 +57,9 @@ def build_tools_for_state(
     # 但 patch phase 的默认集合不含它，交集会把最短修复路径一并挡掉。
     if state.budget_escalation_active and not state.weak_constraints:
         visible_tool_names = set(BUDGET_ESCALATION_TOOLS)
+
+    if state.enable_proactive_verification and state.phase in {"reproduce", "localize", "patch", "verify"}:
+        visible_tool_names.add("run_probe")
 
     # Adaptive gate: only expose search_graph when the backend is actually usable.
     if "search_graph" in visible_tool_names:

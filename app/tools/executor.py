@@ -14,6 +14,7 @@ from app.tools.builtin.list_files import list_files
 from app.tools.builtin.python_repl import python_repl
 from app.tools.builtin.read_file import read_file
 from app.tools.builtin.run_tests import run_tests
+from app.tools.builtin.run_probe import run_probe
 from app.tools.builtin.search_code import search_code
 from app.tools.builtin.show_diff import show_diff
 from app.tools.builtin.write_file import write_file
@@ -186,6 +187,11 @@ class ToolExecutor:
             ],
         )
 
+    def _handle_run_probe(self, tool_input: dict[str, Any]) -> dict[str, Any]:
+        if not self.policy_config.enable_proactive_verification:
+            return self._tool_error_result(tool_name="run_probe", tool_input=tool_input, error_type="probe_disabled", message="Proactive verification disabled.")
+        return run_probe(self.repo_path, code=tool_input["code"], timeout_sec=tool_input.get("timeout_sec", 30))
+
     def _handle_python_repl(self, tool_input: dict[str, Any]) -> dict[str, Any]:
         return python_repl(expression=str(tool_input.get("expression", "")))
 
@@ -331,7 +337,7 @@ class ToolExecutor:
         }
         data = result.get("data", {})
 
-        if tool_name == "run_tests" and "test_observation" in result:
+        if tool_name in {"run_tests", "run_probe"} and "test_observation" in result:
             from app.verification.test_feedback import evidence_message
             return evidence_message(result["test_observation"])
 

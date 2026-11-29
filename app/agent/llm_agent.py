@@ -220,6 +220,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
         agent_state = AgentState(
             phase="understand",
             weak_constraints=policy_config.harness_mode == "weak",
+            enable_proactive_verification=policy_config.enable_proactive_verification,
             issue_summary=f"{task.issue_title}\n{task.issue_text}".strip(),
             verification_strength=initial_verification_strength(task.metadata),
         )
@@ -337,6 +338,15 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                 "not from a fixed reflection label. Startup errors do not invalidate a patch. "
                 "After failed verification, choose the next useful recovery tool yourself. "
                 "Phase hints are workflow context, not a diagnosis. Preserve valid changes."
+            )
+        if agent_state.enable_proactive_verification:
+            system_prompt += (
+                "\nUse run_probe for focused temporary Python assertions and reproduction scripts. "
+                "Existing tests passing is not proof of semantic completeness. Consider relevant boundaries, "
+                "error paths and regressions; do not test unrelated behavior. A probe is not formal verification. "
+                "Keep production edits in write_file/edit_file; re-run identical failing assertion probes "
+                "after repair. Explain environment or test errors instead of treating them as product failures. "
+                "Stop when evidence is sufficient and no unresolved assertion probe remains."
             )
         strategy_memory_path = repository_root / "logs" / "agent_memory" / "strategy_memory.jsonl"
         retrieved_memories = retrieve_strategy_memories(
@@ -684,7 +694,8 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
 
         def can_auto_finalize_current_generation() -> bool:
             return (
-                already_full_verified_current_generation()
+                not agent_state.enable_proactive_verification
+                and already_full_verified_current_generation()
                 and agent_state.workspace_generation == workspace_generation
                 and agent_state.diff_observed_generation == workspace_generation
                 and not pending_auto_verification
@@ -1101,6 +1112,23 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                             )
                         refresh_localization_candidates()
                     test_evidence = None
+                    diff_result_for_failure = None
+                    if tool_name == "run_probe" and agent_state.enable_proactive_verification:
+                        test_evidence = record_test_evidence(
+                            agent_state, tool_result, scope="probe", generation=workspace_generation
+                        )
+                        tool_result["test_observation"] = test_evidence
+                        probe_data = tool_result.get("data", {})
+                        probe_id = probe_data.get("probe_id")
+                        if probe_id and probe_data.get("assertion_failed"):
+                            agent_state.unresolved_probes[probe_id] = workspace_generation
+                            agent_state.has_reproduction_evidence = True
+                            if agent_state.reproduction_evidence_kind == "none":
+                                agent_state.reproduction_evidence_kind = "test"
+                            agent_state.recovery_active = workspace_generation > 0
+                            agent_state.phase = "localize"
+                        elif probe_id and tool_result.get("ok"):
+                            agent_state.unresolved_probes.pop(probe_id, None)
                     if tool_name == "run_tests":
                         if agent_state.evidence_reflection and not tool_result.get("data", {}).get("deduped"):
                             test_evidence = record_test_evidence(
@@ -1198,6 +1226,8 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                     write_signature = self._write_signature(tool_name, tool_input)
                     if write_signature and tool_result.get("ok"):
                         write_history.append(write_signature)
+                    if agent_state.enable_proactive_verification and agent_state.unresolved_probes and workspace_generation > 0:
+                        agent_state.recovery_active = True
                     old_phase = agent_state.phase
                     agent_state.phase = next_phase_after_tool(
                         state=agent_state,
@@ -1256,7 +1286,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                         reflection_message_for_model = ""
                         trace.steps.append(TraceStep(
                             step_index=len(trace.steps) + 1, action_type="test_evidence",
-                            tool_input={"source": "agent_run_tests"},
+                            tool_input={"source": "agent_probe" if tool_name == "run_probe" else "agent_run_tests"},
                             observation=evidence_message(test_evidence, changed_files),
                             decision="Report observations; leave repair choice to model.",
                             timestamp=self._utc_timestamp(), phase=agent_state.phase,
@@ -1542,6 +1572,9 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                 )
                 continue
 
+            if agent_state.enable_proactive_verification and agent_state.unresolved_probes:
+                messages.append({"role": "user", "content": "Unresolved assertion probes: " + ", ".join(agent_state.unresolved_probes) + ". Recheck the original probe code after repair; formal tests alone cannot resolve these observations."})
+                continue
             final_summary = assistant_text or "模型结束了当前任务。"
             max_iterations_reached = False
             break

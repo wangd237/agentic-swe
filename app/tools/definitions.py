@@ -255,6 +255,22 @@ _SINGLE_SOURCE_DATA: list[dict[str, Any]] = [
             },
         },
         {
+            "name": "run_probe",
+            "handler_name": "_handle_run_probe",
+            "risk_level": "execute",
+            "description": "Execute a self-contained temporary Python assertion or reproducer against a disposable copy of the current project. Use identical code to recheck a failed probe; do not modify production files.",
+            "is_read_only": False,
+            "is_concurrency_safe": False,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "minLength": 1, "maxLength": 20000},
+                    "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
+                },
+                "required": ["code"],
+            },
+        },
+        {
             "name": "undo",
             "handler_name": "_handle_undo",
             "risk_level": "modify",

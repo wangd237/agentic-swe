@@ -80,6 +80,8 @@ class AgentFinalizationMixin:
             verification_strength=agent_state.verification_strength,
             patch_applied=patch_applied,
         )
+        if agent_state.enable_proactive_verification and agent_state.unresolved_probes and final_status.startswith("success"):
+            final_status, incomplete_reason = "incomplete", "unresolved_probe_failure"
         modified_files = diff_result.get("data", {}).get("changed_files", [])
         observed_failure = ""
         if latest_failure_summary:
