@@ -21,6 +21,7 @@ class PolicyConfig(BaseModel):
     agent_type: str = "rule_based"
     patch_strategy: str = "baseline"
     reflection_mode: Literal["rules", "evidence"] = "rules"
+    harness_mode: Literal["strict", "weak"] = "strict"
     llm_provider: str | None = None
     llm_max_output_tokens: int | None = None
     llm_max_context_chars: int | None = None
