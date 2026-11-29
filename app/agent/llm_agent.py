@@ -313,6 +313,21 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
             test_command=task.test_command,
             code_intelligence_backend=code_intelligence_backend,
         )
+        # Persist every executed raw result, including automatic verification.
+        # This records the pre-summary payload without changing what the model sees.
+        original_execute = tool_executor.execute
+        raw_tool_call_index = 0
+
+        def execute_with_raw_log(tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+            nonlocal raw_tool_call_index
+            result = original_execute(tool_name, tool_input)
+            raw_tool_call_index += 1
+            path = run_paths.tool_outputs_dir / f"call_{raw_tool_call_index:04d}_{tool_name}.json"
+            path.write_text(json.dumps({"tool_name": tool_name, "tool_input": tool_input,
+                                        "tool_result": result}, ensure_ascii=False), encoding="utf-8")
+            return result
+
+        tool_executor.execute = execute_with_raw_log
         tool_policy = ToolPolicy()
         agent_state.evidence_reflection = policy_config.reflection_mode == "evidence"
         system_prompt = build_system_prompt(weak_constraints=agent_state.weak_constraints)

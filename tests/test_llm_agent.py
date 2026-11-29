@@ -2447,6 +2447,11 @@ def test_llm_agent_spills_large_tool_result_to_disk(tmp_path: Path) -> None:
     # 1. 落盘文件存在且内容完整
     run_dir = Path(output["run_paths"]["run_dir"])
     tool_outputs_dir = run_dir / "tool_outputs"
+    raw_files = list(tool_outputs_dir.glob("call_*_grep.json"))
+    assert raw_files
+    raw = json.loads(raw_files[0].read_text(encoding="utf-8"))
+    assert raw["tool_input"]["pattern"] == "needle"
+    assert "needle_" in json.dumps(raw["tool_result"])
     spill_files = list(tool_outputs_dir.glob("step_*_grep.json"))
     assert spill_files, "超过阈值的 grep 结果应落盘到 tool_outputs/"
     spill_content = spill_files[0].read_text(encoding="utf-8")

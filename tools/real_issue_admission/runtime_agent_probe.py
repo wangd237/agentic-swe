@@ -1,5 +1,6 @@
 """Run the existing Agent entry in one locked task container."""
 import argparse
+import copy
 import json
 import pathlib
 import subprocess
@@ -11,8 +12,18 @@ from score import score, CandidateRejected
 P = pathlib.Path
 
 
+def mounted_public_task(public_task, command):
+    """Keep the frozen task intact except for the container's source mount."""
+    task = copy.deepcopy(public_task)
+    task['repo_path'] = 'source'
+    task['test_command'] = command
+    return task
+
+
 def run(task_dir, agent_export, app_dir, image, label, llm_env=None, network='none', policy=None, expected_model=None, public_task=None, graph_dir=None):
     started = time.monotonic()
+    if policy is not None and public_task is None:
+        raise ValueError('Formal policy requires the frozen public task object')
     if policy is not None and (llm_env is None or not expected_model):
         raise ValueError('Formal policy requires LLM env and expected model')
     if policy is not None and (network == 'none' or subprocess.check_output(['docker','network','inspect',network,'--format','{{.Internal}}'],text=True).strip() != 'true'):
@@ -80,6 +91,14 @@ def run(task_dir, agent_export, app_dir, image, label, llm_env=None, network='no
         'source_type': 'real_issue',
         'metadata': {},
     }
+    if public_task is not None:
+        # The mounted export is named /run/source; retain every other frozen
+        # public field, including task_id and metadata, without reconstruction.
+        task = mounted_public_task(public_task, command)
+        if task['task_id'] != task_id:
+            raise ValueError('Public task ID drift')
+        if task['metadata'] != public_task['metadata']:
+            raise ValueError('Public task metadata drift')
     dump(out/'task.json', task)
     if llm_env is not None:
         if network == 'none':
@@ -214,9 +233,12 @@ if __name__ == '__main__':
     parser.add_argument('--policy', type=P)
     parser.add_argument('--expected-model')
     parser.add_argument('--graph-dir', type=P)
+    parser.add_argument('--public-task', type=P)
     args = parser.parse_args()
     print(json.dumps(run(args.task_dir.resolve(), args.agent_export.resolve(),
                          args.app_dir.resolve(), args.image, args.label,
                          args.llm_env.resolve() if args.llm_env else None, args.network,
                          json.loads(args.policy.read_text(encoding='utf-8')) if args.policy else None,
-                         args.expected_model, graph_dir=args.graph_dir.resolve() if args.graph_dir else None)))
+                         args.expected_model,
+                         json.loads(args.public_task.read_text(encoding='utf-8')) if args.public_task else None,
+                         graph_dir=args.graph_dir.resolve() if args.graph_dir else None)))
