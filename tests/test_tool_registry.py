@@ -23,7 +23,8 @@ def test_registry_has_one_handler_for_every_model_tool() -> None:
     registry = get_tool_registry()
     public_tools = build_tool_definitions()
     names = [tool["name"] for tool in public_tools]
-    assert len(names) == len(set(names)) == 11
+    assert len(names) == len(set(names)) == 12
+    assert "run_probe" in names
     assert set(names) == {spec.name for spec in registry.all_specs()}
     for definition in public_tools:
         assert "handler_name" not in definition
