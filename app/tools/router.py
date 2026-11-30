@@ -55,11 +55,11 @@ def build_tools_for_state(
     # 预算硬约束：探索工具从 schema 层物理移除，模型只能写入或验证。
     # 直接替换而非求交集：escalation 集合含 python_repl（验证现实），
     # 但 patch phase 的默认集合不含它，交集会把最短修复路径一并挡掉。
-    if state.budget_escalation_active and not state.weak_constraints:
-        visible_tool_names = set(BUDGET_ESCALATION_TOOLS)
-
     if state.enable_proactive_verification and state.phase in {"reproduce", "localize", "patch", "verify"}:
         visible_tool_names.add("run_probe")
+
+    if state.budget_escalation_active and not state.weak_constraints:
+        visible_tool_names = set(BUDGET_ESCALATION_TOOLS)
 
     # Adaptive gate: only expose search_graph when the backend is actually usable.
     if "search_graph" in visible_tool_names:

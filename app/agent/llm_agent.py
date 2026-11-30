@@ -339,14 +339,15 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                 "After failed verification, choose the next useful recovery tool yourself. "
                 "Phase hints are workflow context, not a diagnosis. Preserve valid changes."
             )
-        if agent_state.enable_proactive_verification:
+        if agent_state.enable_proactive_verification and policy_config.enable_proactive_verification_prompt:
             system_prompt += (
                 "\nUse run_probe for focused temporary Python assertions and reproduction scripts. "
                 "Existing tests passing is not proof of semantic completeness. Consider relevant boundaries, "
                 "error paths and regressions; do not test unrelated behavior. A probe is not formal verification. "
                 "Keep production edits in write_file/edit_file; re-run identical failing assertion probes "
                 "after repair. Explain environment or test errors instead of treating them as product failures. "
-                "Stop when evidence is sufficient and no unresolved assertion probe remains."
+                "Stop when evidence is sufficient. Explain any remaining failed probes and why they "
+                "do or do not indicate an unresolved product defect."
             )
         strategy_memory_path = repository_root / "logs" / "agent_memory" / "strategy_memory.jsonl"
         retrieved_memories = retrieve_strategy_memories(
@@ -1129,6 +1130,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                             agent_state.phase = "localize"
                         elif probe_id and tool_result.get("ok"):
                             agent_state.unresolved_probes.pop(probe_id, None)
+                        test_evidence["unresolved_probes"] = dict(agent_state.unresolved_probes)
                     if tool_name == "run_tests":
                         if agent_state.evidence_reflection and not tool_result.get("data", {}).get("deduped"):
                             test_evidence = record_test_evidence(
@@ -1572,9 +1574,6 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                 )
                 continue
 
-            if agent_state.enable_proactive_verification and agent_state.unresolved_probes:
-                messages.append({"role": "user", "content": "Unresolved assertion probes: " + ", ".join(agent_state.unresolved_probes) + ". Recheck the original probe code after repair; formal tests alone cannot resolve these observations."})
-                continue
             final_summary = assistant_text or "模型结束了当前任务。"
             max_iterations_reached = False
             break

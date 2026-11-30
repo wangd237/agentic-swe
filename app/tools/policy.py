@@ -51,9 +51,10 @@ class ToolPolicy:
 
     def validate(self, *, state: AgentState, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any] | None:
         if tool_name == "run_probe":
-            if state.enable_proactive_verification and state.phase in {"reproduce", "localize", "patch", "verify"}:
+            if not state.enable_proactive_verification or state.phase not in {"reproduce", "localize", "patch", "verify"}:
+                return tool_policy_error(tool_name=tool_name, message="Proactive verification is disabled or unavailable in this phase.", tool_input=tool_input)
+            if state.weak_constraints:
                 return None
-            return tool_policy_error(tool_name=tool_name, message="Proactive verification is disabled or unavailable in this phase.", tool_input=tool_input)
         if state.weak_constraints:
             if tool_name not in set().union(*ALLOWED_TOOLS_BY_PHASE.values()):
                 return tool_policy_error(tool_name=tool_name, message="Unknown tool.", tool_input=tool_input)
@@ -63,6 +64,8 @@ class ToolPolicy:
                 state.record_search_graph_call()
             return None
         allowed_tools = set(ALLOWED_TOOLS_BY_PHASE[state.phase])
+        if state.enable_proactive_verification and state.phase in {"reproduce", "localize", "patch", "verify"}:
+            allowed_tools.add("run_probe")
         if self.is_patch_recovery_state(state):
             allowed_tools.update(WRITE_TOOLS)
         if (state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active:

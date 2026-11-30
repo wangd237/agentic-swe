@@ -80,8 +80,6 @@ class AgentFinalizationMixin:
             verification_strength=agent_state.verification_strength,
             patch_applied=patch_applied,
         )
-        if agent_state.enable_proactive_verification and agent_state.unresolved_probes and final_status.startswith("success"):
-            final_status, incomplete_reason = "incomplete", "unresolved_probe_failure"
         modified_files = diff_result.get("data", {}).get("changed_files", [])
         observed_failure = ""
         if latest_failure_summary:
@@ -185,6 +183,8 @@ class AgentFinalizationMixin:
                     "workspace_generation": workspace_generation,
                     "verifier_report": verifier_report.to_dict(),
                     "verification_evidence": verification_evidence.to_dict(),
+                    **({"unresolved_probes": dict(agent_state.unresolved_probes)}
+                       if agent_state.enable_proactive_verification else {}),
                 },
             )
         )
@@ -229,6 +229,12 @@ class AgentFinalizationMixin:
             duration_sec=duration_sec,
             tool_stats={
                 "policy_id": policy_config.policy_id,
+                "enable_proactive_verification": policy_config.enable_proactive_verification,
+                "enable_proactive_verification_prompt": (
+                    policy_config.enable_proactive_verification and policy_config.enable_proactive_verification_prompt
+                ),
+                **({"unresolved_probes": dict(agent_state.unresolved_probes)}
+                   if agent_state.enable_proactive_verification else {}),
                 "agent_type": policy_config.agent_type,
                 "llm_provider": self.llm_config.provider,
                 "llm_model": self.llm_config.model,
