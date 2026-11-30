@@ -24,6 +24,7 @@ class PolicyConfig(BaseModel):
     harness_mode: Literal["strict", "weak"] = "strict"
     enable_proactive_verification: bool = False
     enable_proactive_verification_prompt: bool = False
+    disable_auto_finalize: bool = False
     llm_provider: str | None = None
     llm_max_output_tokens: int | None = None
     llm_max_context_chars: int | None = None

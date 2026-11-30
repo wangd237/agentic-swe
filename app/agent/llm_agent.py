@@ -221,6 +221,9 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
             phase="understand",
             weak_constraints=policy_config.harness_mode == "weak",
             enable_proactive_verification=policy_config.enable_proactive_verification,
+            disable_auto_finalize=(
+                policy_config.disable_auto_finalize or policy_config.enable_proactive_verification
+            ),
             issue_summary=f"{task.issue_title}\n{task.issue_text}".strip(),
             verification_strength=initial_verification_strength(task.metadata),
         )
@@ -695,7 +698,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
 
         def can_auto_finalize_current_generation() -> bool:
             return (
-                not agent_state.enable_proactive_verification
+                not agent_state.disable_auto_finalize
                 and already_full_verified_current_generation()
                 and agent_state.workspace_generation == workspace_generation
                 and agent_state.diff_observed_generation == workspace_generation

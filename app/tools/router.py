@@ -45,6 +45,8 @@ def build_tools_for_state(
     )
     if ToolPolicy.is_patch_recovery_state(state):
         visible_tool_names.update({"edit_file", "write_file", "show_diff", "undo"})
+    if ToolPolicy.is_post_verify_continuation_state(state):
+        visible_tool_names.update(ALLOWED_TOOLS_BY_PHASE["patch"])
     if (state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active:
         visible_tool_names.update(RECOVERY_TOOLS)
     if state.workspace_generation <= 0:

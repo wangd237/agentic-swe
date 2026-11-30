@@ -68,6 +68,8 @@ class ToolPolicy:
             allowed_tools.add("run_probe")
         if self.is_patch_recovery_state(state):
             allowed_tools.update(WRITE_TOOLS)
+        if self.is_post_verify_continuation_state(state):
+            allowed_tools.update(ALLOWED_TOOLS_BY_PHASE["patch"])
         if (state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active:
             allowed_tools.update(RECOVERY_TOOLS)
         if state.budget_escalation_active and tool_name not in BUDGET_ESCALATION_TOOLS:
@@ -146,11 +148,34 @@ class ToolPolicy:
             or state.reproduction_evidence_kind == "weak_static"
         )
         return (
-            (state.phase in {"patch", "localize"} or ((state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active))
+            (
+                state.phase in {"patch", "localize"}
+                or ToolPolicy.is_post_verify_continuation_state(state)
+                or ((state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active)
+            )
             and has_patch_entry_evidence
             and bool(state.localization_candidates)
-            and (state.phase == "patch" or ToolPolicy.is_patch_recovery_state(state)
-                 or ((state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active))
+            and (
+                state.phase == "patch"
+                or ToolPolicy.is_patch_recovery_state(state)
+                or ToolPolicy.is_post_verify_continuation_state(state)
+                or ((state.evidence_reflection or state.enable_proactive_verification) and state.recovery_active)
+            )
+        )
+
+    @staticmethod
+    def is_post_verify_continuation_state(state: AgentState) -> bool:
+        has_patch_entry_evidence = (
+            state.has_reproduction_evidence
+            or state.reproduction_evidence_kind == "weak_static"
+        )
+        return (
+            state.disable_auto_finalize
+            and state.phase == "verify"
+            and state.workspace_generation > 0
+            and state.diff_observed_generation == state.workspace_generation
+            and has_patch_entry_evidence
+            and bool(state.localization_candidates)
         )
 
     @staticmethod

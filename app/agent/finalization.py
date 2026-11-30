@@ -233,6 +233,7 @@ class AgentFinalizationMixin:
                 "enable_proactive_verification_prompt": (
                     policy_config.enable_proactive_verification and policy_config.enable_proactive_verification_prompt
                 ),
+                "disable_auto_finalize": policy_config.disable_auto_finalize,
                 **({"unresolved_probes": dict(agent_state.unresolved_probes)}
                    if agent_state.enable_proactive_verification else {}),
                 "agent_type": policy_config.agent_type,
