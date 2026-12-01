@@ -26,6 +26,7 @@ class PolicyConfig(BaseModel):
     enable_proactive_verification_prompt: bool = False
     disable_auto_finalize: bool = False
     enable_autonomous_convergence: bool = False
+    wall_clock_budget_sec: float | None = None
     llm_provider: str | None = None
     llm_max_output_tokens: int | None = None
     llm_max_context_chars: int | None = None

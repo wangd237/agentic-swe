@@ -431,7 +431,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
         successful_write_before_repro_count = 0
         exploration_monitor = ExplorationMonitor()
         convergence_monitor = (
-            AutonomousConvergenceMonitor(max_iterations=self.llm_config.max_iterations)
+            AutonomousConvergenceMonitor(max_iterations=self.llm_config.max_iterations, wall_clock_budget_sec=policy_config.wall_clock_budget_sec)
             if agent_state.enable_autonomous_convergence
             else None
         )
@@ -945,6 +945,21 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                 llm_prompt_tokens += response_prompt_tokens
                 last_measured_prompt_tokens = response_prompt_tokens
                 last_measured_message_chars = measured_message_chars_this_call
+            if convergence_monitor is not None:
+                try:
+                    with (run_paths.run_dir / "metrics.jsonl").open("a", encoding="utf-8") as progress:
+                        progress.write(json.dumps({
+                            "turn": iteration_index + 1,
+                            "elapsed_sec": round(perf_counter() - started_at, 4),
+                            "llm_call_count": llm_call_count,
+                            "llm_total_tokens": llm_total_tokens,
+                            "llm_prompt_tokens": llm_prompt_tokens,
+                            "llm_missing_usage_count": llm_missing_usage_count,
+                            "workspace_generation": workspace_generation,
+                            "convergence_metrics": convergence_monitor.metrics(),
+                        }, ensure_ascii=False) + "\n")
+                except OSError:
+                    pass  # Diagnostics must not prevent repair.
             assistant_blocks = self._normalize_assistant_blocks(response)
             assistant_text = self._extract_text(assistant_blocks)
             tool_blocks = self._tool_use_blocks(assistant_blocks)
@@ -1038,7 +1053,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
             parallel_group_counter = 0
             auto_finalize_after_tool = False
             turn_had_write = False
-            turn_probe_outcomes: list[tuple[bool, bool]] = []
+            turn_probe_outcomes: list[str] = []
             for batch in self._partition_tool_batches(tool_blocks):
                 parallel_group_id: str | None = None
                 if len(batch) > 1 and all(block.get("name") in READ_ONLY_TOOL_NAMES for block in batch):
@@ -1137,20 +1152,23 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                         )
                         tool_result["test_observation"] = test_evidence
                         probe_data = tool_result.get("data", {})
+                        from app.verification.test_feedback import probe_verdict
                         probe_id = probe_data.get("probe_id")
-                        if probe_id and probe_data.get("assertion_failed"):
+                        verdict = probe_verdict(tool_result, test_evidence)
+                        test_evidence["probe_verdict"] = verdict
+                        if probe_id and verdict == "failed" and probe_data.get("assertion_failed"):
                             agent_state.unresolved_probes[probe_id] = workspace_generation
                             agent_state.has_reproduction_evidence = True
                             if agent_state.reproduction_evidence_kind == "none":
                                 agent_state.reproduction_evidence_kind = "test"
                             agent_state.recovery_active = workspace_generation > 0
                             agent_state.phase = "localize"
-                        elif probe_id and tool_result.get("ok"):
+                        elif probe_id and verdict != "blocked" and verdict != "failed" and tool_result.get("ok"):
+                            # Preserve resolution of an identical previously failing assertion probe.
+                            # This is not counted as a general positive verification result.
                             agent_state.unresolved_probes.pop(probe_id, None)
                         test_evidence["unresolved_probes"] = dict(agent_state.unresolved_probes)
-                        turn_probe_outcomes.append(
-                            (bool(tool_result.get("ok")), bool(probe_data.get("assertion_failed")))
-                        )
+                        turn_probe_outcomes.append(verdict)
                     if tool_name == "run_tests":
                         if agent_state.evidence_reflection and not tool_result.get("data", {}).get("deduped"):
                             test_evidence = record_test_evidence(
@@ -1518,6 +1536,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                         unresolved_probes_count=len(agent_state.unresolved_probes),
                         turn_had_write=turn_had_write,
                         turn_probe_outcomes=turn_probe_outcomes,
+                        elapsed_sec=perf_counter() - started_at,
                     )
                     appendix_parts = [state_line] + [ev["message"] for ev in convergence_checkpoints]
                     appendix_text = "\n\n".join(appendix_parts)

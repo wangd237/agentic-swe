@@ -28,6 +28,9 @@ class AutonomousConvergenceMonitor:
     budget_guard_remaining_threshold: int = 5
     max_post_patch_checkpoints: int = 2
 
+    wall_clock_budget_sec: float | None = None
+    env_blocked_probes: int = 0
+    unknown_probes: int = 0
     probes_passed: int = 0
     probes_failed: int = 0
     last_verified_good_gen: int | None = None
@@ -69,23 +72,33 @@ class AutonomousConvergenceMonitor:
         last_full_verified_exit_code: int | None,
         unresolved_probes_count: int,
         turn_had_write: bool,
-        turn_probe_outcomes: list[tuple[bool, bool]],
+        turn_probe_outcomes: list[str | tuple[bool, bool]],
+        elapsed_sec: float = 0.0,
     ) -> tuple[str, list[dict[str, Any]]]:
         """Update convergence state for the completed turn and return (state_line, checkpoints).
 
-        `turn_probe_outcomes` is a list of `(ok, assertion_failed)` for probes executed this turn.
+        `turn_probe_outcomes` contains evidence verdicts; legacy tuples remain accepted.
         """
         turn_num = iteration_index + 1
         remaining = max(0, self.max_iterations - turn_num)
 
         turn_had_probe_failure = False
-        for ok, assertion_failed in turn_probe_outcomes:
-            if ok:
+        time_remaining = (max(0.0, self.wall_clock_budget_sec - elapsed_sec)
+                          if self.wall_clock_budget_sec is not None else None)
+        time_low = (time_remaining is not None and
+                    time_remaining <= min(180.0, self.wall_clock_budget_sec * 0.15))
+        for outcome in turn_probe_outcomes:
+            if isinstance(outcome, tuple):
+                outcome = "passed" if outcome[0] else "failed"
+            if outcome == "passed":
                 self.probes_passed += 1
-            else:
+            elif outcome == "failed":
                 self.probes_failed += 1
-                if assertion_failed or not ok:
-                    turn_had_probe_failure = True
+                turn_had_probe_failure = True
+            elif outcome == "blocked":
+                self.env_blocked_probes += 1
+            else:
+                self.unknown_probes += 1
 
         test_status = self._configured_test_status(
             workspace_generation=workspace_generation,
@@ -120,6 +133,11 @@ class AutonomousConvergenceMonitor:
             f"probes_passed={self.probes_passed} | "
             f"unresolved_probes={unresolved_probes_count}"
         )
+
+        if time_remaining is not None:
+            state_line += f" | time_remaining={time_remaining:.0f}s"
+        if self.env_blocked_probes or self.unknown_probes:
+            state_line += f" | blocked_probes={self.env_blocked_probes} | unknown_probes={self.unknown_probes}"
 
         checkpoints: list[dict[str, Any]] = []
 
@@ -162,7 +180,7 @@ class AutonomousConvergenceMonitor:
                 "no new edits or product-defect findings. Before taking another tool call, briefly state: "
                 "(1) what specific issue-related edge case or regression remains unverified, or "
                 "(2) if core evidence is already sufficient, review the diff (if not yet reviewed) and finish now. "
-                "Avoid running unrelated test suites or unavailable linters."
+                "Avoid running unrelated test suites or unavailable linters. Report peripheral test environment limits instead of repeatedly debugging them when core verification is sufficient."
             )
             event = {
                 "kind": "post_patch_checkpoint",
@@ -178,14 +196,16 @@ class AutonomousConvergenceMonitor:
         if (
             self.last_verified_good_gen is not None
             and not self.verified_state_guard_triggered
-            and 0 < remaining <= self.budget_guard_remaining_threshold
+            and (0 < remaining <= self.budget_guard_remaining_threshold or time_low)
         ):
             self.verified_state_guard_triggered = True
             msg = (
-                f"[BUDGET_GUARD] Only {remaining} turns remain and you already hold a verified passing "
-                f"patch (gen={self.last_verified_good_gen}). Preserve this working state: avoid risky "
+                "[BUDGET_GUARD] "
+                + (f"Only {time_remaining:.0f}s remain. " if time_low else "")
+                + f"Only {remaining} turns remain and you previously obtained a verified passing "
+                f"patch (gen={self.last_verified_good_gen}). Check whether that generation is still current. Avoid risky 
                 "whole-file rewrites (write_file), repeated undo rollbacks, or edits outside production "
-                "source files. Prefer a focused check or finalize cleanly now."
+                "source files. Prefer a focused check or finalize cleanly now. Report peripheral environment limitations rather than repeatedly debugging them."
             )
             event = {
                 "kind": "verified_state_guard",
@@ -203,6 +223,8 @@ class AutonomousConvergenceMonitor:
         return {
             "probes_passed": self.probes_passed,
             "probes_failed": self.probes_failed,
+            "env_blocked_probes": self.env_blocked_probes,
+            "unknown_probes": self.unknown_probes,
             "last_verified_good_gen": self.last_verified_good_gen,
             "post_repro_checkpoint_triggered": self.post_repro_checkpoint_triggered,
             "post_patch_checkpoint_count": self.post_patch_checkpoint_count,

@@ -12,7 +12,7 @@ from app.core.state import AgentState
 # Only explicit node outcomes are compared. A missing node is never a pass.
 _NODE = re.compile(r"^(?P<node>\S+::\S+)\s+(?P<status>PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b", re.M)
 _FAILED = re.compile(r"^FAILED\s+(?P<node>\S+::\S+)", re.M)
-_STARTUP = re.compile(r"Plugin already registered under a different name|ERROR collecting|errors? during collection|INTERNALERROR>|UsageError:|pytest: error:", re.I)
+_STARTUP = re.compile(r"Plugin already registered under a different name|ERROR collecting|errors? during collection|INTERNALERROR>|UsageError:|pytest: error:|unrecognized arguments|file or directory not found", re.I)
 _PYTEST_FINISHED = re.compile(r"(?:^|\n)=*\s*(?:\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)(?:,\s*)?)+\s+in\s+[\d.]+s", re.I)
 
 
@@ -93,6 +93,21 @@ def record_test_evidence(state: AgentState, result: dict[str, Any], *,
     if not blocked and scope != "probe":
         state.recovery_active = generation > 0 and not result.get("ok", False)
     return evidence
+
+
+def probe_verdict(result: dict[str, Any], evidence: dict[str, Any]) -> str:
+    """Process completion alone is not evidence of successful verification."""
+    if evidence.get("startup_or_collection_signal") or evidence.get("timed_out") or evidence.get("policy_blocked") or evidence.get("exit_code") is None:
+        return "blocked"
+    outcomes = evidence.get("observed_node_outcomes", {}).values()
+    output = evidence.get("diagnostic_output", "")
+    if evidence.get("assertion_failed") or "failed" in outcomes or re.search(r"\b[1-9]\d*\s+failed\b", output, re.I):
+        return "failed"
+    if "error" in outcomes or re.search(r"\b[1-9]\d*\s+errors?\b", output, re.I):
+        return "unknown"
+    if result.get("ok") and _PYTEST_FINISHED.search(output) and re.search(r"\b[1-9]\d*\s+passed\b", output):
+        return "passed"
+    return "unknown"
 
 
 def before_keys_equal(before: dict[str, str], after: dict[str, str]) -> bool:
