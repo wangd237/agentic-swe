@@ -12,6 +12,39 @@ from score import score, CandidateRejected
 P = pathlib.Path
 
 
+def _has_installed_package(freeze_text, package_name):
+    target = package_name.lower()
+    for raw_line in freeze_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        name = line.split('==', 1)[0].split(' @ ', 1)[0].strip().lower()
+        if name == target:
+            return True
+    return False
+
+
+def resolve_agent_test_command(repo_full_name, public_test_command, freeze_text=''):
+    """Resolve the in-container pytest command and accepted frozen variants."""
+    command = public_test_command
+    allowed_public_commands = {public_test_command}
+    if repo_full_name == 'agronholm/anyio':
+        explicit_plugin_command = public_test_command.replace(
+            'python -m pytest', 'python -m pytest -p anyio.pytest_plugin', 1
+        )
+        allowed_public_commands.add(explicit_plugin_command)
+        # Agent images carry anyio as an HTTP/LLM dependency, whose pytest11
+        # entry point is already loaded by pyproject.toml addopts ("-p anyio").
+        # Adding "-p anyio.pytest_plugin" registers the same workspace module
+        # under a second name and crashes pytest at startup.
+        if not _has_installed_package(freeze_text, 'anyio'):
+            command = explicit_plugin_command
+    if repo_full_name == 'pydantic/pydantic':
+        command = command.replace('python -m pytest', '/usr/local/bin/python -m pytest -o addopts=', 1)
+        allowed_public_commands.add(command)
+    return command, allowed_public_commands
+
+
 def mounted_public_task(public_task, command):
     """Keep the frozen task intact except for the container's source mount."""
     task = copy.deepcopy(public_task)
@@ -68,12 +101,10 @@ def run(task_dir, agent_export, app_dir, image, label, llm_env=None, network='no
     logs = out/'agent_logs'
     logs.mkdir(parents=True)
     task_id = public_task['task_id'] if public_task is not None else 'probe_'+prep['task_id']
-    command = cfg['public_test_command']
-    if prep['repo_full_name'] == 'agronholm/anyio':
-        command = command.replace('python -m pytest', 'python -m pytest -p anyio.pytest_plugin', 1)
-    if prep['repo_full_name'] == 'pydantic/pydantic':
-        command = command.replace('python -m pytest', '/usr/local/bin/python -m pytest -o addopts=', 1)
-    if public_task is not None and public_task['test_command'] not in (cfg['public_test_command'], command):
+    command, allowed_public_commands = resolve_agent_test_command(
+        prep['repo_full_name'], cfg['public_test_command'], freeze
+    )
+    if public_task is not None and public_task['test_command'] not in allowed_public_commands:
         raise ValueError('Frozen public test command drift')
     task = {
         'task_id': task_id,
