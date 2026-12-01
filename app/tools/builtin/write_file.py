@@ -3,6 +3,7 @@
 import shutil
 
 from app.tools.builtin.common import resolve_repo_path, resolve_repo_relative_path
+from app.tools.builtin.newlines import preserve_write_newlines
 
 
 def _remove_parent_pycache_dirs(resolved_repo_path, target_path) -> int:
@@ -25,7 +26,11 @@ def write_file(repo_path: str, relative_path: str, content: str) -> dict:
         resolved_repo_path = resolve_repo_path(repo_path)
         target_path = resolve_repo_relative_path(resolved_repo_path, relative_path)
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        target_path.write_text(content, encoding="utf-8")
+        written_content = content
+        if target_path.is_file():
+            original = target_path.read_bytes().decode("utf-8")
+            written_content = preserve_write_newlines(original, content)
+        target_path.write_bytes(written_content.encode("utf-8"))
         removed_pycache_count = _remove_parent_pycache_dirs(resolved_repo_path, target_path)
         return {
             "ok": True,

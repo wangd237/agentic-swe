@@ -61,7 +61,8 @@ class AgentFinalizationMixin:
         if diff_result.get("ok"):
             agent_state.remember_diff_observed()
         patch_text = diff_result.get("data", {}).get("diff_text", "")
-        write_text(run_paths.patch_diff_path, patch_text)
+        # A Git patch may contain CRLF context lines; do not translate them.
+        run_paths.patch_diff_path.write_bytes(patch_text.encode("utf-8"))
         patch_applied = bool(diff_result.get("data", {}).get("changed_files"))
         final_status, incomplete_reason = self._classify_final_state(
             patch_applied=patch_applied,

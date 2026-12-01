@@ -6,6 +6,7 @@ from difflib import SequenceMatcher
 
 from app.tools.builtin.common import resolve_repo_path, resolve_repo_relative_path
 from app.tools.builtin.write_file import _remove_parent_pycache_dirs
+from app.tools.builtin.newlines import normalize_newlines, replace_normalized_span
 
 
 def _line_number_for_index(content: str, index: int) -> int:
@@ -137,11 +138,13 @@ def edit_file(repo_path: str, relative_path: str, old_string: str, new_string: s
                 },
             }
 
-        content = target_path.read_text(encoding="utf-8")
-        replacement_count = content.count(old_string)
+        original = target_path.read_bytes().decode("utf-8")
+        content = normalize_newlines(original)
+        normalized_old = normalize_newlines(old_string)
+        replacement_count = content.count(normalized_old)
         normalized_relative_path = str(relative_path).replace("\\", "/")
         if replacement_count == 0:
-            suggestions = _similar_contexts(content, old_string)
+            suggestions = _similar_contexts(content, normalized_old)
             return {
                 "ok": False,
                 "tool_name": "edit_file",
@@ -166,7 +169,7 @@ def edit_file(repo_path: str, relative_path: str, old_string: str, new_string: s
                 },
             }
         if replacement_count > 1:
-            contexts = _match_contexts(content, old_string)
+            contexts = _match_contexts(content, normalized_old)
             return {
                 "ok": False,
                 "tool_name": "edit_file",
@@ -185,10 +188,12 @@ def edit_file(repo_path: str, relative_path: str, old_string: str, new_string: s
                 },
             }
 
-        match_index = content.index(old_string)
+        match_index = content.index(normalized_old)
         line_number = _line_number_for_index(content, match_index)
-        updated_content = content.replace(old_string, new_string, 1)
-        target_path.write_text(updated_content, encoding="utf-8")
+        updated_content = replace_normalized_span(
+            original, match_index, match_index + len(normalized_old), new_string
+        )
+        target_path.write_bytes(updated_content.encode("utf-8"))
         removed_pycache_count = _remove_parent_pycache_dirs(resolved_repo_path, target_path)
         return {
             "ok": True,

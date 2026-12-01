@@ -15,15 +15,19 @@ GIT_IDENTITY_ARGS = [
 ]
 
 
-def run_git(repo_path: str | Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+def run_git(repo_path: str | Path, args: list[str], *, preserve_newlines: bool = False) -> subprocess.CompletedProcess[str]:
     resolved_repo_path = resolve_repo_path(repo_path)
+    command = ["git", "-C", str(resolved_repo_path), *GIT_IDENTITY_ARGS, *args]
+    if preserve_newlines:
+        result = subprocess.run(command, capture_output=True, check=False)
+        return subprocess.CompletedProcess(
+            result.args, result.returncode,
+            result.stdout.decode("utf-8", errors="replace"),
+            result.stderr.decode("utf-8", errors="replace"),
+        )
     return subprocess.run(
-        ["git", "-C", str(resolved_repo_path), *GIT_IDENTITY_ARGS, *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
+        command, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", check=False,
     )
 
 
@@ -32,8 +36,9 @@ def require_git_success(
     args: list[str],
     *,
     action: str,
+    preserve_newlines: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    completed_process = run_git(repo_path, args)
+    completed_process = run_git(repo_path, args, preserve_newlines=True) if preserve_newlines else run_git(repo_path, args)
     if completed_process.returncode != 0:
         details = (completed_process.stderr or completed_process.stdout).strip()
         raise RuntimeError(f"{action} 失败: {details}")
@@ -83,6 +88,7 @@ def diff_since_initial(repo_path: str | Path) -> tuple[str, list[str]]:
         repo_path,
         ["diff", "--no-ext-diff", "--no-color", "initial..HEAD", "--"],
         action="生成 workspace diff",
+        preserve_newlines=True,
     ).stdout
     changed_files_output = require_git_success(
         repo_path,
