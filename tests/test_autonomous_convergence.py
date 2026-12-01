@@ -276,7 +276,12 @@ def test_llm_agent_autonomous_convergence_end_to_end(tmp_path: Path) -> None:
     # Verify convergence metrics & trace recording
     cmetrics = stats["convergence_metrics"]
     assert cmetrics["last_verified_good_gen"] == 1
-    assert cmetrics["probes_passed"] == 1
+    assert cmetrics["probes_passed"] == 0
+    assert cmetrics["unknown_probes"] == 1
+    metrics_path = next((repo_root / "logs" / "trajectories").rglob("metrics.jsonl"))
+    metrics = [json.loads(line) for line in metrics_path.read_text(encoding="utf-8").splitlines()]
+    assert len(metrics) == len(actions)
+    assert metrics[-1]["llm_call_count"] == len(actions)
     assert cmetrics["post_patch_checkpoint_count"] == 1
     trace_actions = [s["action_type"] for s in output["trace"]["steps"]]
     assert "post_patch_checkpoint" in trace_actions

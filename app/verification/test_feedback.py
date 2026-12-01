@@ -57,7 +57,7 @@ def record_test_evidence(state: AgentState, result: dict[str, Any], *,
         comparable = False
     else:
         comparable = bool(nodes)
-    fingerprint = _test_inputs_fingerprint(data.get("repo_path"))
+    fingerprint = _test_inputs_fingerprint(data.get("repo_path")) if scope != "probe" or comparable else None
     key = json.dumps([scope, command], ensure_ascii=False)
     previous = state.test_observations.get(key) if command else None
     delta = None
@@ -104,7 +104,7 @@ def probe_verdict(result: dict[str, Any], evidence: dict[str, Any]) -> str:
     if evidence.get("assertion_failed") or "failed" in outcomes or re.search(r"\b[1-9]\d*\s+failed\b", output, re.I):
         return "failed"
     if "error" in outcomes or re.search(r"\b[1-9]\d*\s+errors?\b", output, re.I):
-        return "unknown"
+        return "blocked"
     if result.get("ok") and _PYTEST_FINISHED.search(output) and re.search(r"\b[1-9]\d*\s+passed\b", output):
         return "passed"
     return "unknown"

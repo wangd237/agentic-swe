@@ -1163,7 +1163,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                                 agent_state.reproduction_evidence_kind = "test"
                             agent_state.recovery_active = workspace_generation > 0
                             agent_state.phase = "localize"
-                        elif probe_id and verdict != "blocked" and verdict != "failed" and tool_result.get("ok"):
+                        elif probe_id and verdict in {"passed", "unknown"} and tool_result.get("ok"):
                             # Preserve resolution of an identical previously failing assertion probe.
                             # This is not counted as a general positive verification result.
                             agent_state.unresolved_probes.pop(probe_id, None)

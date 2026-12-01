@@ -8,9 +8,9 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import shutil
-import shlex
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,6 +49,32 @@ def resolve_target_python(root: Path, test_command: str | None = None) -> str:
     return sys.executable
 
 
+def _isolated_copy_function():
+    """Try filesystem CoW once; use ordinary copies if unavailable.
+
+    Never hard-link writable files into the original workspace.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return shutil.copy2
+    supported = sys.platform.startswith("linux")
+
+    def copy_file(src, dst):
+        nonlocal supported
+        if supported:
+            try:
+                with open(src, "rb") as source, open(dst, "wb") as target:
+                    fcntl.ioctl(target.fileno(), 0x40049409, source.fileno())  # FICLONE
+                shutil.copystat(src, dst)
+                return dst
+            except OSError:
+                supported = False
+        return shutil.copy2(src, dst)
+
+    return copy_file
+
+
 def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
               test_command: str | None = None) -> dict:
     root = Path(repo_path).resolve()
@@ -67,7 +93,7 @@ def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
             base = Path(directory)
             shadow = base / "project"
             copy_started = perf_counter()
-            shutil.copytree(root, shadow, ignore=shutil.ignore_patterns(
+            shutil.copytree(root, shadow, copy_function=_isolated_copy_function(), ignore=shutil.ignore_patterns(
                 ".git", "__pycache__", ".pytest_cache", ".venv", "venv", ".tox", ".nox", "node_modules",
                 ".mypy_cache", ".ruff_cache", ".eggs"))
             data["copy_duration_sec"] = round(perf_counter() - copy_started, 4)
@@ -78,6 +104,9 @@ def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
                 word in k.upper() for word in ("TOKEN", "SECRET", "API_KEY", "PASSWORD"))}
             env["PYTHONPATH"] = os.pathsep.join([str(shadow), str(shadow / "src")])
             env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+            path_key = "Path" if os.name == "nt" else "PATH"
+            env[path_key] = os.pathsep.join([str(Path(target_python).parent), env.get(path_key, "")])
             env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(base)
             completed = subprocess.run(
                 [target_python, str(script)], cwd=shadow, env=env,
@@ -99,5 +128,5 @@ def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
         error = {"type": "probe_execution_error", "message": str(exc)}
     data["duration_sec"] = round(perf_counter() - started, 4)
     return {"ok": data["exit_code"] == 0 and error is None, "tool_name": "run_probe",
-            "summary": "Probe " + probe_id[:12] + (" passed." if error is None else ": " + error["message"]),
+            "summary": "Probe " + probe_id[:12] + (" completed; inspect verification evidence." if error is None else ": " + error["message"]),
             "data": data, "error": error}
