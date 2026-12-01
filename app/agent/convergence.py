@@ -203,7 +203,7 @@ class AutonomousConvergenceMonitor:
                 "[BUDGET_GUARD] "
                 + (f"Only {time_remaining:.0f}s remain. " if time_low else "")
                 + f"Only {remaining} turns remain and you previously obtained a verified passing "
-                f"patch (gen={self.last_verified_good_gen}). Check whether that generation is still current. Avoid risky 
+                f"patch (gen={self.last_verified_good_gen}). Check whether that generation is still current. Avoid risky "
                 "whole-file rewrites (write_file), repeated undo rollbacks, or edits outside production "
                 "source files. Prefer a focused check or finalize cleanly now. Report peripheral environment limitations rather than repeatedly debugging them."
             )
