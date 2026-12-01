@@ -10,6 +10,10 @@ from time import perf_counter
 from typing import Any
 
 from app.agent.base import BaseAgent
+from app.agent.convergence import (
+    AUTONOMOUS_CONVERGENCE_SYSTEM_GUIDANCE,
+    AutonomousConvergenceMonitor,
+)
 from app.agent.exploration import ExplorationMonitor
 from app.agent.finalization import AgentFinalizationMixin
 from app.agent.reflector import build_reflection_message, reflect_after_failed_verification
@@ -224,6 +228,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
             disable_auto_finalize=(
                 policy_config.disable_auto_finalize or policy_config.enable_proactive_verification
             ),
+            enable_autonomous_convergence=policy_config.enable_autonomous_convergence,
             issue_summary=f"{task.issue_title}\n{task.issue_text}".strip(),
             verification_strength=initial_verification_strength(task.metadata),
         )
@@ -352,6 +357,8 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                 "Stop when evidence is sufficient. Explain any remaining failed probes and why they "
                 "do or do not indicate an unresolved product defect."
             )
+        if agent_state.enable_autonomous_convergence:
+            system_prompt += AUTONOMOUS_CONVERGENCE_SYSTEM_GUIDANCE
         strategy_memory_path = repository_root / "logs" / "agent_memory" / "strategy_memory.jsonl"
         retrieved_memories = retrieve_strategy_memories(
             memory_path=strategy_memory_path,
@@ -423,6 +430,11 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
         anti_loop_injected = False
         successful_write_before_repro_count = 0
         exploration_monitor = ExplorationMonitor()
+        convergence_monitor = (
+            AutonomousConvergenceMonitor(max_iterations=self.llm_config.max_iterations)
+            if agent_state.enable_autonomous_convergence
+            else None
+        )
         last_failure_signature_before_patch: FailureSignature | None = None
         recorded_phase_milestones = {"understand"}
         llm_call_count = 0
@@ -1025,6 +1037,8 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                 ever_used_tool = True
             parallel_group_counter = 0
             auto_finalize_after_tool = False
+            turn_had_write = False
+            turn_probe_outcomes: list[tuple[bool, bool]] = []
             for batch in self._partition_tool_batches(tool_blocks):
                 parallel_group_id: str | None = None
                 if len(batch) > 1 and all(block.get("name") in READ_ONLY_TOOL_NAMES for block in batch):
@@ -1134,6 +1148,9 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                         elif probe_id and tool_result.get("ok"):
                             agent_state.unresolved_probes.pop(probe_id, None)
                         test_evidence["unresolved_probes"] = dict(agent_state.unresolved_probes)
+                        turn_probe_outcomes.append(
+                            (bool(tool_result.get("ok")), bool(probe_data.get("assertion_failed")))
+                        )
                     if tool_name == "run_tests":
                         if agent_state.evidence_reflection and not tool_result.get("data", {}).get("deduped"):
                             test_evidence = record_test_evidence(
@@ -1214,6 +1231,7 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                                 },
                             )
                         workspace_generation += 1
+                        turn_had_write = True
                         agent_state.remember_workspace_write()
                         pending_auto_verification = True
                         relative_path = str(tool_input.get("relative_path", "")).replace("\\", "/")
@@ -1489,6 +1507,44 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
                         )
                     )
 
+                if convergence_monitor is not None:
+                    state_line, convergence_checkpoints = convergence_monitor.observe_turn(
+                        iteration_index=iteration_index,
+                        workspace_generation=workspace_generation,
+                        has_reproduction_evidence=agent_state.has_reproduction_evidence,
+                        modified_files=agent_state.modified_files,
+                        last_full_verified_generation=last_full_verified_generation,
+                        last_full_verified_exit_code=last_full_verified_exit_code,
+                        unresolved_probes_count=len(agent_state.unresolved_probes),
+                        turn_had_write=turn_had_write,
+                        turn_probe_outcomes=turn_probe_outcomes,
+                    )
+                    appendix_parts = [state_line] + [ev["message"] for ev in convergence_checkpoints]
+                    appendix_text = "\n\n".join(appendix_parts)
+                    model_results = messages[-1]["content"]
+                    if isinstance(model_results, list):
+                        for block in reversed(model_results):
+                            if block.get("type") == "tool_result":
+                                block["content"] += "\n\n" + appendix_text
+                                break
+                    for ev in convergence_checkpoints:
+                        trace.steps.append(
+                            TraceStep(
+                                step_index=len(trace.steps) + 1,
+                                action_type=str(ev["kind"]),
+                                tool_name=None,
+                                tool_input={k: v for k, v in ev.items() if k != "message"},
+                                tool_output_summary=f"自主收敛提示触发：{ev['kind']}。",
+                                observation=str(ev["message"]),
+                                decision="保持弱约束自主决策，仅提供客观状态与收敛提示。",
+                                timestamp=self._utc_timestamp(),
+                                phase=agent_state.phase,
+                                state_snapshot=agent_state.snapshot(),
+                                verification_strength=agent_state.verification_strength,
+                                tool_metrics={k: v for k, v in ev.items() if k != "message"},
+                            )
+                        )
+
                 continue
 
             if (pending_auto_verification and verified_generation != workspace_generation) or (
@@ -1620,4 +1676,5 @@ class LLMCodeAgent(AgentContextMixin, AgentToolMixin, AgentFinalizationMixin, Ba
             tools_by_phase=tools_by_phase,
             strategy_memory_path=strategy_memory_path,
             run_id=run_id,
+            convergence_metrics=convergence_monitor.metrics() if convergence_monitor is not None else None,
         )

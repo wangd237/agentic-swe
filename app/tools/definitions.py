@@ -265,7 +265,13 @@ _SINGLE_SOURCE_DATA: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "code": {"type": "string", "minLength": 1, "maxLength": 20000},
-                    "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
+                    "timeout_sec": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 120,
+                        "default": 30,
+                        "description": "Execution timeout in seconds (must be between 1 and 120; values above 120 are invalid).",
+                    },
                 },
                 "required": ["code"],
             },

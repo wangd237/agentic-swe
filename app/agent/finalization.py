@@ -56,6 +56,7 @@ class AgentFinalizationMixin:
         tools_by_phase: Any,
         strategy_memory_path: Any,
         run_id: str,
+        convergence_metrics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         diff_result = tool_executor.execute("show_diff", {})
         if diff_result.get("ok"):
@@ -235,6 +236,9 @@ class AgentFinalizationMixin:
                     policy_config.enable_proactive_verification and policy_config.enable_proactive_verification_prompt
                 ),
                 "disable_auto_finalize": policy_config.disable_auto_finalize,
+                "enable_autonomous_convergence": policy_config.enable_autonomous_convergence,
+                **({"convergence_metrics": convergence_metrics}
+                   if convergence_metrics is not None else {}),
                 **({"unresolved_probes": dict(agent_state.unresolved_probes)}
                    if agent_state.enable_proactive_verification else {}),
                 "agent_type": policy_config.agent_type,

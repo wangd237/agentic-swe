@@ -83,6 +83,7 @@ class AgentState(BaseModel):
     weak_constraints: bool = False
     enable_proactive_verification: bool = Field(default=False, exclude=True)
     disable_auto_finalize: bool = Field(default=False, exclude=True)
+    enable_autonomous_convergence: bool = Field(default=False, exclude=True)
     unresolved_probes: dict[str, int] = Field(default_factory=dict, exclude=True)
     issue_summary: str = ""
     failure_signature: FailureSignature | None = None
