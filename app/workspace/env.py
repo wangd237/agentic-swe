@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -20,6 +21,7 @@ SENSITIVE_ENV_SUBSTRINGS = (
 )
 
 COMMON_VENV_DIR_NAMES = (".venv", "venv", ".virtualenv", "env")
+_PYTHON_NAME_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", re.I)
 
 
 def _venv_bin_dir(venv_root: Path) -> Path:
@@ -37,12 +39,17 @@ def _venv_python_path(venv_root: Path) -> Path | None:
         else [venv_root / "bin" / "python", venv_root / "bin" / "python3"]
     )
     for candidate in candidates:
-        if candidate.is_file():
+        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
             return candidate
     return None
 
 
-def _python_from_explicit_command(command: str | None) -> str | None:
+def _python_from_explicit_command(
+    repo_root: Path,
+    command: str | None,
+    *,
+    strict: bool = False,
+) -> str | None:
     if not command or not command.strip():
         return None
     try:
@@ -52,14 +59,25 @@ def _python_from_explicit_command(command: str | None) -> str | None:
     if not tokens:
         return None
     first = tokens[0].strip("\"'")
-    name = Path(first).name.lower()
-    if not (name == "python" or name == "python.exe" or name.startswith("python3")):
+    if not _PYTHON_NAME_RE.fullmatch(Path(first).name):
         return None
+
     candidate = Path(first)
-    if candidate.is_file():
-        return str(candidate)
-    resolved = shutil.which(first)
-    return resolved
+    if candidate.is_absolute() or candidate.parent != Path("."):
+        resolved_candidate = candidate if candidate.is_absolute() else (repo_root / candidate)
+        if resolved_candidate.is_file() and (os.name == "nt" or os.access(resolved_candidate, os.X_OK)):
+            return str(resolved_candidate.absolute())
+        if strict:
+            raise ValueError(f"Configured Python is unavailable: {resolved_candidate}")
+        return None
+
+    search_path = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
+    found = shutil.which(first, path=search_path)
+    if found:
+        return found
+    if strict:
+        raise ValueError(f"Configured Python is unavailable: {first}")
+    return None
 
 
 def find_project_venv(repo_path: str | Path) -> Path | None:
@@ -77,24 +95,26 @@ def resolve_project_python(
     *,
     explicit_command: str | None = None,
     base_env: Mapping[str, str] | None = None,
+    strict_explicit: bool = False,
 ) -> str:
-    """Resolve the best Python interpreter for a local project.
+    """Resolve the best Python interpreter for a local project without dereferencing venv symlinks.
 
     Priority:
-    1. Explicit Python executable from a configured command (if valid).
+    1. Explicit Python executable from a configured command.
     2. Project-local virtualenv (.venv / venv / .virtualenv / env).
     3. Active VIRTUAL_ENV or CONDA_PREFIX from environment.
     4. Current sys.executable fallback.
     """
-    from_cmd = _python_from_explicit_command(explicit_command)
+    root = Path(repo_path).resolve()
+    from_cmd = _python_from_explicit_command(root, explicit_command, strict=strict_explicit)
     if from_cmd:
         return from_cmd
 
-    venv = find_project_venv(repo_path)
+    venv = find_project_venv(root)
     if venv is not None:
         py = _venv_python_path(venv)
         if py is not None:
-            return str(py)
+            return str(py.absolute())
 
     env = base_env if base_env is not None else os.environ
     for env_var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
@@ -103,10 +123,10 @@ def resolve_project_python(
             continue
         py = _venv_python_path(Path(raw))
         if py is not None:
-            return str(py)
+            return str(py.absolute())
         conda_py = Path(raw) / "python.exe"
         if os.name == "nt" and conda_py.is_file():
-            return str(conda_py)
+            return str(conda_py.absolute())
 
     return sys.executable
 
@@ -116,8 +136,10 @@ def build_project_env(
     *,
     explicit_command: str | None = None,
     base_env: Mapping[str, str] | None = None,
+    target_python: str | None = None,
 ) -> dict[str, str]:
     """Build a sanitized subprocess environment aligned with the target project."""
+    root = Path(repo_path).resolve()
     source_env = base_env if base_env is not None else os.environ
     env = {
         key: value
@@ -125,22 +147,28 @@ def build_project_env(
         if not any(word in key.upper() for word in SENSITIVE_ENV_SUBSTRINGS)
     }
 
-    venv = find_project_venv(repo_path)
-    if venv is not None:
+    path_key = "Path" if (os.name == "nt" and "Path" in env and "PATH" not in env) else "PATH"
+    venv = find_project_venv(root)
+    if target_python:
+        py_dir = str(Path(target_python).parent)
+        existing_path = env.get(path_key, "")
+        if py_dir not in existing_path.split(os.pathsep):
+            env[path_key] = f"{py_dir}{os.pathsep}{existing_path}" if existing_path else py_dir
+    elif venv is not None:
         bin_dir = _venv_bin_dir(venv)
         if bin_dir.is_dir():
-            existing_path = env.get("PATH", "")
-            env["PATH"] = (
+            existing_path = env.get(path_key, "")
+            env[path_key] = (
                 f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else str(bin_dir)
             )
             env["VIRTUAL_ENV"] = str(venv)
     else:
-        py = _python_from_explicit_command(explicit_command)
+        py = _python_from_explicit_command(root, explicit_command, strict=False)
         if py:
             py_dir = str(Path(py).parent)
-            existing_path = env.get("PATH", "")
+            existing_path = env.get(path_key, "")
             if py_dir not in existing_path.split(os.pathsep):
-                env["PATH"] = f"{py_dir}{os.pathsep}{existing_path}" if existing_path else py_dir
+                env[path_key] = f"{py_dir}{os.pathsep}{existing_path}" if existing_path else py_dir
 
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
@@ -158,19 +186,26 @@ class ProjectEnvResolver:
         self.repo_path = Path(repo_path).resolve()
         self.explicit_command = explicit_command
 
-    def python_executable(self) -> str:
+    def python_executable(self, *, strict_explicit: bool = False) -> str:
         return resolve_project_python(
             self.repo_path,
             explicit_command=self.explicit_command,
+            strict_explicit=strict_explicit,
         )
 
     def venv_path(self) -> Path | None:
         return find_project_venv(self.repo_path)
 
-    def subprocess_env(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+    def subprocess_env(
+        self,
+        extra: Mapping[str, str] | None = None,
+        *,
+        target_python: str | None = None,
+    ) -> dict[str, str]:
         env = build_project_env(
             self.repo_path,
             explicit_command=self.explicit_command,
+            target_python=target_python,
         )
         if extra:
             env.update(extra)

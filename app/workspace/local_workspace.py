@@ -53,6 +53,8 @@ class CommandChangeSummary:
     created: list[str] = field(default_factory=list)
     modified: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    undo_supported: bool = False
 
     def has_changes(self) -> bool:
         return bool(self.created or self.modified or self.deleted)
@@ -63,6 +65,8 @@ class CommandChangeSummary:
             "created": list(self.created),
             "modified": list(self.modified),
             "deleted": list(self.deleted),
+            "timestamp": self.timestamp,
+            "undo_supported": self.undo_supported,
         }
 
 

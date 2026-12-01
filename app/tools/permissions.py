@@ -77,17 +77,9 @@ _HARD_DENY_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _SHELL_CHAIN_OR_REDIRECT = re.compile(r"(>>?|\||&&|\|\||;|\$\(|`)")
 
 _READ_ONLY_BASE_COMMANDS = frozenset({
-    "ls",
-    "dir",
     "pwd",
     "which",
     "where",
-    "rg",
-    "findstr",
-    "cat",
-    "head",
-    "tail",
-    "wc",
 })
 
 _READ_ONLY_GIT_SUBCOMMANDS = frozenset({
@@ -98,8 +90,47 @@ _READ_ONLY_GIT_SUBCOMMANDS = frozenset({
     "rev-parse",
 })
 
+_UNSAFE_GIT_FLAGS = frozenset({
+    "-c",
+    "--config-env",
+    "--git-dir",
+    "--work-tree",
+    "--output",
+    "-o",
+    "--ext-diff",
+})
+
+# Only well-scoped, non-arbitrary test/lint runners are eligible for session-level grants.
+# Arbitrary `python -c ...` or compound shell pipelines get scope_key=None (allow_once only).
+_SESSION_GRANTABLE_COMMANDS = frozenset({
+    "pytest",
+    "ruff",
+    "mypy",
+    "flake8",
+    "pyright",
+    "black",
+    "isort",
+    "npm",
+    "pnpm",
+    "cargo",
+    "go",
+})
+
+_SESSION_GRANTABLE_PYTHON_MODULES = frozenset({
+    "pytest",
+    "unittest",
+    "ruff",
+    "mypy",
+    "py_compile",
+    "compileall",
+})
+
 
 def _classify_command(command: str) -> PermissionEvaluation:
+    """Classify a terminal command.
+
+    Note: Pattern checks are a defense-in-depth guardrail, NOT a security sandbox.
+    """
     stripped = command.strip()
     if not stripped:
         return PermissionEvaluation(
@@ -124,37 +155,49 @@ def _classify_command(command: str) -> PermissionEvaluation:
             tokens = stripped.split()
         if tokens:
             head = Path(tokens[0]).name.lower().removesuffix(".exe")
-            if head in _READ_ONLY_BASE_COMMANDS:
+            if head in _READ_ONLY_BASE_COMMANDS and len(tokens) <= 2:
                 return PermissionEvaluation(
                     decision=PermissionDecision.ALLOW,
-                    reason="只读终端查询命令自动放行。",
+                    reason="只读环境查询命令自动放行。",
                     scope_key=f"cmd:{head}",
                 )
             if head == "git" and len(tokens) >= 2 and tokens[1].lower() in _READ_ONLY_GIT_SUBCOMMANDS:
-                return PermissionEvaluation(
-                    decision=PermissionDecision.ALLOW,
-                    reason="只读 git 查询命令自动放行。",
-                    scope_key=f"cmd:git {tokens[1].lower()}",
-                )
+                if not any(
+                    tok in _UNSAFE_GIT_FLAGS or tok.startswith(("--git-dir=", "--work-tree=", "--output="))
+                    for tok in tokens[1:]
+                ):
+                    return PermissionEvaluation(
+                        decision=PermissionDecision.ALLOW,
+                        reason="只读 git 查询命令自动放行。",
+                        scope_key=f"cmd:git {tokens[1].lower()}",
+                    )
             if head in {"python", "python3", "pytest"} and len(tokens) == 2 and tokens[1] in {"--version", "-V"}:
                 return PermissionEvaluation(
                     decision=PermissionDecision.ALLOW,
                     reason="版本查询命令自动放行。",
                     scope_key=f"cmd:{head} --version",
                 )
-            scope_key = f"cmd:{head}"
-            if head in {"python", "python3"} and len(tokens) >= 3 and tokens[1] == "-m":
-                scope_key = f"cmd:{head} -m {tokens[2]}"
+            scope_key: str | None = None
+            if head in _SESSION_GRANTABLE_COMMANDS:
+                scope_key = f"cmd:{head}"
+            elif (
+                head in {"python", "python3"}
+                and len(tokens) >= 3
+                and tokens[1] == "-m"
+                and tokens[2] in _SESSION_GRANTABLE_PYTHON_MODULES
+            ):
+                scope_key = f"cmd:python -m {tokens[2]}"
             return PermissionEvaluation(
                 decision=PermissionDecision.ASK,
                 reason=f"执行终端命令需要审批: {stripped[:120]}",
                 scope_key=scope_key,
             )
 
+    # Compound shell pipelines / redirections cannot receive broad session grants
     return PermissionEvaluation(
         decision=PermissionDecision.ASK,
-        reason=f"执行复合终端命令需要审批: {stripped[:120]}",
-        scope_key="cmd:shell",
+        reason=f"执行复合终端命令需要审批（仅支持单次放行）: {stripped[:120]}",
+        scope_key=None,
     )
 
 

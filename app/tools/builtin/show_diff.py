@@ -28,13 +28,22 @@ def show_diff(
         return {
             "ok": True,
             "tool_name": "show_diff",
-            "summary": f"共检测到 {len(changed_files)} 个变更文件。",
+            "summary": (
+                f"共检测到 {len(changed_files)} 个 Agent 变更文件"
+                + (
+                    f"（另有 {len(command_modified_files)} 个文件曾被终端命令修改，不包含在 Agent diff/undo 范围内）"
+                    if command_modified_files
+                    else ""
+                )
+                + "。"
+            ),
             "data": {
                 "repo_path": str(resolved_repo_path),
                 "original_repo_path": original_repo_path,
                 "diff_text": diff_text,
                 "changed_files": changed_files,
                 "command_modified_files": command_modified_files,
+                "diff_scope": "agent_edits_only" if workspace is not None else "git_initial",
             },
             "error": None,
         }

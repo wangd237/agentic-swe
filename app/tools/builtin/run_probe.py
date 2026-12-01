@@ -8,45 +8,22 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import re
-import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 from time import perf_counter
 
+from app.workspace.env import build_project_env, resolve_project_python
+
 
 def resolve_target_python(root: Path, test_command: str | None = None) -> str:
-    """Resolve an explicit Python command without dereferencing venv symlinks."""
-    if test_command:
-        try:
-            tokens = shlex.split(test_command, posix=os.name != "nt")
-        except ValueError:
-            tokens = []
-        if tokens:
-            token = tokens[0].strip('"').strip("'")
-            if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", Path(token).name, re.I):
-                candidate = Path(token)
-                if candidate.is_absolute() or candidate.parent != Path("."):
-                    candidate = root / candidate
-                    if candidate.is_file() and os.access(candidate, os.X_OK):
-                        return str(candidate.absolute())
-                    raise ValueError(f"Configured Python is unavailable: {candidate}")
-                search_path = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
-                found = shutil.which(token, path=search_path)
-                if found:
-                    return found
-                raise ValueError(f"Configured Python is unavailable: {token}")
-    environments = [root / ".venv", root / "venv"]
-    if os.environ.get("VIRTUAL_ENV"):
-        environments.append(Path(os.environ["VIRTUAL_ENV"]))
-    for environment in environments:
-        for relative in ("bin/python", "Scripts/python.exe"):
-            candidate = environment / relative
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate.absolute())
-    return sys.executable
+    """Delegate to unified ProjectEnvResolver with strict explicit command check."""
+    return resolve_project_python(
+        root,
+        explicit_command=test_command,
+        strict_explicit=True,
+    )
 
 
 def _isolated_copy_function():
@@ -100,13 +77,9 @@ def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
             script = base / "probe.py"
             script.write_text(code, encoding="utf-8")
             # Prefer this generation's source over editable installs pointing elsewhere.
-            env = {k: v for k, v in os.environ.items() if not any(
-                word in k.upper() for word in ("TOKEN", "SECRET", "API_KEY", "PASSWORD"))}
+            env = build_project_env(root, explicit_command=test_command, target_python=target_python)
             env["PYTHONPATH"] = os.pathsep.join([str(shadow), str(shadow / "src")])
-            env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-            path_key = "Path" if os.name == "nt" else "PATH"
-            env[path_key] = os.pathsep.join([str(Path(target_python).parent), env.get(path_key, "")])
             env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(base)
             completed = subprocess.run(
                 [target_python, str(script)], cwd=shadow, env=env,

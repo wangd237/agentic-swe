@@ -1,17 +1,22 @@
-"""Agent 执行器。"""
+"""Evaluation entry point delegating to the unified product AgentLoop via eval_adapter."""
+
+from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
-from app.agent.llm_agent import LLMCodeAgent
-from app.agent.rule_based_agent import RuleBasedAgent
-from app.core.policy_config import load_policy_config
+from app.eval_adapter.runner import run_benchmark_task
+from app.runtime import task_runner
 
 
-def run_agent(task_path: str | Path, repo_root: str | Path, policy_path: str | Path | None = None) -> dict:
-    # 当前根据 policy 选择规则版 baseline 或 LLM agent。
-    policy_config = load_policy_config(policy_path)
-    if policy_config.agent_type == "llm":
-        agent = LLMCodeAgent()
-    else:
-        agent = RuleBasedAgent()
-    return agent.run(task_path=task_path, repo_root=repo_root, policy_path=policy_path)
+def run_agent(
+    task_path: str | Path,
+    repo_root: str | Path,
+    policy_path: str | Path | None = None,
+) -> dict[str, Any]:
+    return run_benchmark_task(
+        task_path=task_path,
+        repo_root=repo_root,
+        policy_path=policy_path,
+        copy_fn=task_runner.copy_repo_to_workspace,
+    )
