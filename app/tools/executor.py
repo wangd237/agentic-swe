@@ -190,7 +190,7 @@ class ToolExecutor:
     def _handle_run_probe(self, tool_input: dict[str, Any]) -> dict[str, Any]:
         if not self.policy_config.enable_proactive_verification:
             return self._tool_error_result(tool_name="run_probe", tool_input=tool_input, error_type="probe_disabled", message="Proactive verification disabled.")
-        return run_probe(self.repo_path, code=tool_input["code"], timeout_sec=tool_input.get("timeout_sec", 30))
+        return run_probe(self.repo_path, code=tool_input["code"], timeout_sec=tool_input.get("timeout_sec", 30), test_command=self.test_command)
 
     def _handle_python_repl(self, tool_input: dict[str, Any]) -> dict[str, Any]:
         return python_repl(expression=str(tool_input.get("expression", "")))
