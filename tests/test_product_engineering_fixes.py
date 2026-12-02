@@ -306,8 +306,49 @@ def test_fix6_eval_adapter_verifies_configured_test_and_stages_new_files(tmp_pat
     )
     bad_out = run_benchmark_task(task_path=task_path, repo_root=repo_root, client=bad_client)
     assert bad_out["result"]["final_status"] == "failed"
+    assert bad_out["result"]["agent_execution_status"] == "completed"
+    assert bad_out["result"]["verification_status"] == "failed"
     assert bad_out["result"]["configured_test_passed"] is False
     assert (Path(bad_out["run_dir"]) / "task.json").is_file()
+
+    # Env-blocked configured test (e.g. plugin startup conflict) -> verification_status='env_blocked'
+    env_blocked_task = repo_root / "task_env_blocked.json"
+    env_blocked_task.write_text(
+        json.dumps(
+            {
+                "task_id": "unit_eval_env_blocked",
+                "repo_name": "sample_repo",
+                "repo_path": "sample_repo",
+                "issue_title": "val should return 2",
+                "issue_text": "Return 2 from val().",
+                "test_command": f'"{sys.executable}" -c "import sys; print(\'Plugin already registered under a different name\'); sys.exit(4)"',
+                "success_criteria": "val() == 2",
+                "difficulty": "easy",
+                "tags": ["bugfix"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    env_client = ScriptedClient(
+        [
+            {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "e1",
+                        "name": "edit_file",
+                        "input": {"relative_path": "mod.py", "old_string": "return 1", "new_string": "return 2"},
+                    }
+                ],
+                "usage": {"total_tokens": 50, "prompt_tokens": 40},
+            },
+            {"content": [{"type": "text", "text": "Done."}], "usage": {"total_tokens": 60, "prompt_tokens": 50}},
+        ]
+    )
+    env_out = run_benchmark_task(task_path=env_blocked_task, repo_root=repo_root, client=env_client)
+    assert env_out["result"]["agent_execution_status"] == "completed"
+    assert env_out["result"]["verification_status"] == "env_blocked"
+    assert env_out["result"]["final_status"] == "failed"
 
     # Working fix + newly created file -> success and git diff initial includes new file
     good_client = ScriptedClient(

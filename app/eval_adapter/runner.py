@@ -22,6 +22,7 @@ from app.runtime.logger import write_json
 from app.schemas.task_schema import Task, load_task
 from app.session.session import Session
 from app.tools.builtin.run_command import run_command
+from app.verification.test_feedback import is_non_product_signal, record_test_evidence
 
 
 def _build_benchmark_prompt(task: Task) -> str:
@@ -141,6 +142,7 @@ def run_benchmark_task(
         patch_applied = bool(turn.changed_files)
         configured_test_passed = False
         configured_test_exit_code: int | None = None
+        verification_status = "unknown"
         if patch_applied and task.test_command:
             check = run_command(
                 run_paths.workspace_dir,
@@ -149,16 +151,30 @@ def run_benchmark_task(
                 env_resolver=session.env_resolver,
             )
             configured_test_exit_code = (check.get("data") or {}).get("exit_code")
-            configured_test_passed = bool(check.get("ok"))
+            evidence = record_test_evidence(
+                session.state,
+                check,
+                scope="eval_post_check",
+                generation=session.workspace.generation,
+            )
+            if check.get("ok"):
+                configured_test_passed = True
+                verification_status = "passed"
+            elif is_non_product_signal(evidence):
+                verification_status = "env_blocked"
+            else:
+                verification_status = "failed"
         elif patch_applied and not task.test_command:
             configured_test_passed = True
+            verification_status = "unknown"
     finally:
         session.close()
 
     finished_at = datetime.now(timezone.utc).isoformat()
+    agent_execution_status = turn.stopped_reason
     final_status = (
         "success"
-        if (patch_applied and turn.stopped_reason == "completed" and configured_test_passed)
+        if (patch_applied and agent_execution_status == "completed" and configured_test_passed)
         else "failed"
     )
 
@@ -171,6 +187,8 @@ def run_benchmark_task(
         "started_at": started_at,
         "finished_at": finished_at,
         "final_status": final_status,
+        "agent_execution_status": agent_execution_status,
+        "verification_status": verification_status,
         "patch_applied": patch_applied,
         "changed_files": turn.changed_files,
         "configured_test_passed": configured_test_passed,
