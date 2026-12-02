@@ -36,4 +36,5 @@ class LLMCodeAgent(BaseAgent):
             policy_path=policy_path,
             client=self.client,
             copy_fn=copy_repo_to_workspace,
+            llm_config=self.llm_config if self.llm_config is not DEFAULT_LLM_CONFIG else None,
         )

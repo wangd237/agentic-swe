@@ -106,13 +106,23 @@ class AgentLoop:
             prompt_int = None
         return total_int, prompt_int
 
-    def _execute_tool_calls(self, tool_uses: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-        """Run read-only batches concurrently; execute writes/commands sequentially."""
+    def _execute_tool_calls(
+        self,
+        tool_uses: list[dict[str, Any]],
+        *,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Run read-only batches concurrently; execute writes/commands sequentially with cancellation."""
         if len(tool_uses) > 1 and all(tu["name"] in READ_ONLY_PRODUCT_TOOLS for tu in tool_uses):
             results: dict[int, dict[str, Any]] = {}
             with ThreadPoolExecutor(max_workers=min(4, len(tool_uses))) as pool:
                 futures = {
-                    pool.submit(self.tool_runtime.execute, tu["name"], tu["input"]): idx
+                    pool.submit(
+                        self.tool_runtime.execute,
+                        tu["name"],
+                        tu["input"],
+                        cancel_check=cancel_check,
+                    ): idx
                     for idx, tu in enumerate(tool_uses)
                 }
                 for fut in as_completed(futures):
@@ -120,7 +130,26 @@ class AgentLoop:
                     results[idx] = fut.result()
             return [(tool_uses[i], results[i]) for i in range(len(tool_uses))]
 
-        return [(tu, self.tool_runtime.execute(tu["name"], tu["input"])) for tu in tool_uses]
+        executed: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for tu in tool_uses:
+            if cancel_check is not None and cancel_check():
+                executed.append(
+                    (
+                        tu,
+                        {
+                            "ok": False,
+                            "tool_name": tu["name"],
+                            "summary": f"工具 `{tu['name']}` 未执行：当前轮次已被用户中断。",
+                            "data": {"cancelled": True},
+                            "error": {"type": "cancelled", "message": "Cancelled by user."},
+                        },
+                    )
+                )
+                continue
+            executed.append(
+                (tu, self.tool_runtime.execute(tu["name"], tu["input"], cancel_check=cancel_check))
+            )
+        return executed
 
     def run_turn(
         self,
@@ -131,6 +160,8 @@ class AgentLoop:
     ) -> TurnResult:
         """Process one user request across up to `config.max_turns` internal tool-call steps."""
         started = perf_counter()
+        if callable(getattr(self.tool_runtime, "invalidate_search_cache", None)):
+            self.tool_runtime.invalidate_search_cache()
         self.session.messages.append({"role": "user", "content": user_message})
         self.session.sync_messages(reason="user_message")
         self.session.emit("user_message", text=user_message)
@@ -239,26 +270,29 @@ class AgentLoop:
             for tu in tool_uses:
                 self.session.emit("tool_call", name=tu["name"], input=tu["input"], step=turns_used)
 
-            executed = self._execute_tool_calls(tool_uses)
+            executed = self._execute_tool_calls(tool_uses, cancel_check=cancel_check)
             tool_result_blocks: list[dict[str, Any]] = []
             turn_had_write = False
-            turn_probe_outcomes: list[tuple[str, bool]] = []
+            turn_probe_outcomes: list[str] = []
+            any_tool_cancelled = False
             ws = self.session.workspace
 
             for tu, res in executed:
                 name = tu["name"]
+                if (res.get("data") or {}).get("cancelled"):
+                    any_tool_cancelled = True
                 if name in WRITE_TOOLS and res.get("ok"):
                     turn_had_write = True
                 if name == "run_command" and res.get("evidence") is not None:
-                    exit_code = (res.get("data") or {}).get("exit_code")
-                    last_verified_gen = getattr(ws, "generation", 0)
+                    ev = res["evidence"]
+                    exit_code = ev.get("exit_code")
+                    last_verified_gen = ev.get("workspace_generation")
                     last_verified_exit = exit_code
                     if exit_code not in (None, 0):
                         has_repro = True
                 if name == "run_probe":
                     verdict = str(res.get("probe_verdict") or "unknown")
-                    assertion_failed = bool((res.get("data") or {}).get("assertion_failed"))
-                    turn_probe_outcomes.append((verdict, assertion_failed))
+                    turn_probe_outcomes.append(verdict)
                     if verdict == "failed":
                         has_repro = True
 
@@ -303,6 +337,19 @@ class AgentLoop:
             self.session.messages.append({"role": "user", "content": tool_result_blocks})
             self.session.messages = self.context.microcompact(self.session.messages)
             self.session.sync_messages(reason="tool_results")
+            if any_tool_cancelled or (cancel_check is not None and cancel_check()):
+                stopped_reason = "cancelled"
+                self.session.record_turn_metrics(
+                    {
+                        "step": turns_used,
+                        "stopped_reason": stopped_reason,
+                        "elapsed_sec": round(perf_counter() - started, 3),
+                        "llm_calls": self.session.total_llm_calls,
+                        "total_tokens": self.session.total_tokens,
+                        "workspace_generation": getattr(ws, "generation", 0),
+                    }
+                )
+                break
             self.session.record_turn_metrics(
                 {
                     "step": turns_used,

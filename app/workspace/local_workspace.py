@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -81,6 +83,9 @@ def _file_state(path: Path) -> tuple[bool, str | None, bytes | None]:
     return True, _sha256_bytes(data), data
 
 
+_SNAP_FILE_RE = re.compile(r"^snap_(\d+)\.bin$")
+
+
 class LocalWorkspace:
     """Manages safe file edits, diffs, undo, and command-change tracking in any local directory."""
 
@@ -89,6 +94,7 @@ class LocalWorkspace:
         repo_path: str | Path,
         *,
         backup_dir: str | Path | None = None,
+        state_path: str | Path | None = None,
     ) -> None:
         self.root = resolve_repo_path(repo_path)
         self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -98,14 +104,117 @@ class LocalWorkspace:
         else:
             self._temp_dir = tempfile.TemporaryDirectory(prefix="agentic-swe-ws-")
             self.backup_dir = Path(self._temp_dir.name)
+        self.state_path = Path(state_path).resolve() if state_path is not None else None
 
         self._baselines: dict[str, FileBaseline] = {}
         self._undo_stack: list[EditRecord] = []
         self._command_changes: list[CommandChangeSummary] = []
         self._command_modified_files: set[str] = set()
         self._next_edit_id = 1
-        self._backup_seq = 0
+        self._backup_seq = self._scan_max_backup_seq()
         self.generation = 0
+
+        if self.state_path is not None and self.state_path.is_file():
+            self.load_state(self.state_path)
+
+    def _scan_max_backup_seq(self) -> int:
+        max_seq = 0
+        if not self.backup_dir.is_dir():
+            return 0
+        for child in self.backup_dir.iterdir():
+            match = _SNAP_FILE_RE.match(child.name)
+            if match:
+                max_seq = max(max_seq, int(match.group(1)))
+        return max_seq
+
+    def save_state(self, path: str | Path | None = None) -> None:
+        target = Path(path).resolve() if path is not None else self.state_path
+        if target is None:
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "generation": self.generation,
+            "next_edit_id": self._next_edit_id,
+            "backup_seq": self._backup_seq,
+            "baselines": {
+                rel: {
+                    "relative_path": b.relative_path,
+                    "existed": b.existed,
+                    "sha256": b.sha256,
+                    "backup_name": b.backup_path.name if b.backup_path is not None else None,
+                }
+                for rel, b in self._baselines.items()
+            },
+            "undo_stack": [
+                {
+                    "edit_id": r.edit_id,
+                    "relative_path": r.relative_path,
+                    "tool_name": r.tool_name,
+                    "before_existed": r.before_existed,
+                    "before_sha256": r.before_sha256,
+                    "before_backup_name": r.before_backup_path.name if r.before_backup_path is not None else None,
+                    "after_existed": r.after_existed,
+                    "after_sha256": r.after_sha256,
+                    "timestamp": r.timestamp,
+                }
+                for r in self._undo_stack
+            ],
+            "command_changes": [c.to_dict() for c in self._command_changes],
+            "command_modified_files": sorted(self._command_modified_files),
+        }
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+
+    def load_state(self, path: str | Path) -> None:
+        source = Path(path).resolve()
+        if not source.is_file():
+            return
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        self.generation = int(payload.get("generation", 0))
+        self._next_edit_id = max(1, int(payload.get("next_edit_id", 1)))
+        self._backup_seq = max(self._scan_max_backup_seq(), int(payload.get("backup_seq", 0)))
+
+        self._baselines = {}
+        for rel, b in (payload.get("baselines") or {}).items():
+            bname = b.get("backup_name")
+            self._baselines[rel] = FileBaseline(
+                relative_path=b["relative_path"],
+                existed=bool(b["existed"]),
+                sha256=b.get("sha256"),
+                backup_path=(self.backup_dir / bname) if bname else None,
+            )
+
+        self._undo_stack = []
+        for r in payload.get("undo_stack") or []:
+            bname = r.get("before_backup_name")
+            self._undo_stack.append(
+                EditRecord(
+                    edit_id=int(r["edit_id"]),
+                    relative_path=r["relative_path"],
+                    tool_name=r["tool_name"],
+                    before_existed=bool(r["before_existed"]),
+                    before_sha256=r.get("before_sha256"),
+                    before_backup_path=(self.backup_dir / bname) if bname else None,
+                    after_existed=bool(r["after_existed"]),
+                    after_sha256=r.get("after_sha256"),
+                    timestamp=str(r.get("timestamp", "")),
+                )
+            )
+
+        self._command_changes = [
+            CommandChangeSummary(
+                command=c["command"],
+                created=list(c.get("created", [])),
+                modified=list(c.get("modified", [])),
+                deleted=list(c.get("deleted", [])),
+                timestamp=str(c.get("timestamp", "")),
+                undo_supported=bool(c.get("undo_supported", False)),
+            )
+            for c in (payload.get("command_changes") or [])
+        ]
+        self._command_modified_files = set(payload.get("command_modified_files") or [])
 
     def close(self) -> None:
         if self._temp_dir is not None:
@@ -180,6 +289,7 @@ class LocalWorkspace:
         self._next_edit_id += 1
         self._undo_stack.append(record)
         self.generation += 1
+        self.save_state()
         return record
 
     def undo_last_edit(self) -> EditRecord:
@@ -209,6 +319,7 @@ class LocalWorkspace:
 
         self._undo_stack.pop()
         self.generation += 1
+        self.save_state()
         return record
 
     def agent_changed_files(self) -> list[str]:
@@ -294,6 +405,7 @@ class LocalWorkspace:
             self._command_modified_files.update(modified)
             self._command_modified_files.update(deleted)
             self.generation += 1
+            self.save_state()
         return summary
 
     @property

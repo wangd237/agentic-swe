@@ -12,8 +12,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from time import perf_counter
+from typing import Callable
 
+from app.tools.builtin.run_command import _terminate_process_tree
 from app.workspace.env import build_project_env, resolve_project_python
 
 
@@ -53,7 +57,8 @@ def _isolated_copy_function():
 
 
 def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
-              test_command: str | None = None) -> dict:
+              test_command: str | None = None,
+              cancel_check: Callable[[], bool] | None = None) -> dict:
     root = Path(repo_path).resolve()
     probe_id = hashlib.sha256(code.encode("utf-8")).hexdigest()
     started = perf_counter()
@@ -81,17 +86,66 @@ def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
             env["PYTHONPATH"] = os.pathsep.join([str(shadow), str(shadow / "src")])
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
             env["TMPDIR"] = env["TEMP"] = env["TMP"] = str(base)
-            completed = subprocess.run(
-                [target_python, str(script)], cwd=shadow, env=env,
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=timeout_sec, check=False,
-            )
-            data.update(exit_code=completed.returncode, stdout=completed.stdout,
-                        stderr=completed.stderr,
-                        assertion_failed=completed.returncode != 0 and any(
-                            line.startswith("AssertionError") for line in completed.stderr.splitlines()))
-            if completed.returncode != 0:
-                error = {"type": "probe_failure", "message": "Probe exited nonzero; inspect observation."}
+            popen_kwargs: dict = {
+                "cwd": shadow,
+                "env": env,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen([target_python, str(script)], **popen_kwargs)
+            out_buf: list[str] = []
+            err_buf: list[str] = []
+
+            def _drain(stream, bucket):
+                if stream is None:
+                    return
+                try:
+                    bucket.append(stream.read())
+                except OSError:
+                    pass
+
+            t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+            t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+            t_out.start()
+            t_err.start()
+            deadline = perf_counter() + timeout_sec
+            cancelled = False
+            timed_out = False
+            while proc.poll() is None:
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    _terminate_process_tree(proc)
+                    break
+                if perf_counter() >= deadline:
+                    timed_out = True
+                    _terminate_process_tree(proc)
+                    break
+                time.sleep(0.05)
+            join_timeout = 0.3 if (timed_out or cancelled) else 5.0
+            t_out.join(timeout=join_timeout)
+            t_err.join(timeout=join_timeout)
+            stdout_text = "".join(out_buf)
+            stderr_text = "".join(err_buf)
+            if cancelled:
+                data.update(stdout=stdout_text, stderr=stderr_text, cancelled=True)
+                error = {"type": "cancelled", "message": "Probe cancelled by user."}
+            elif timed_out:
+                data.update(stdout=stdout_text, stderr=stderr_text)
+                error = {"type": "timeout", "message": "Probe timed out."}
+            else:
+                rc = proc.returncode
+                data.update(exit_code=rc, stdout=stdout_text, stderr=stderr_text,
+                            assertion_failed=rc != 0 and any(
+                                line.startswith("AssertionError") for line in stderr_text.splitlines()))
+                if rc != 0:
+                    error = {"type": "probe_failure", "message": "Probe exited nonzero; inspect observation."}
     except subprocess.TimeoutExpired as exc:
         def decode(value):
             return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")

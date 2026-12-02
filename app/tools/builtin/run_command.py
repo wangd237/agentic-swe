@@ -10,9 +10,11 @@ import hashlib
 import os
 import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Any, Callable
 
 from app.tools.builtin.common import resolve_repo_path, resolve_repo_relative_path
 from app.tools.permissions import PermissionDecision, PermissionPolicy
@@ -28,12 +30,14 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
     """Terminate the spawned command and all of its child processes."""
     try:
         if os.name == "nt":
-            subprocess.run(
+            res = subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 check=False,
-                timeout=10,
+                timeout=3,
             )
+            if res.returncode != 0:
+                proc.kill()
         else:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -41,6 +45,10 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
             proc.kill()
         except OSError:
             pass
+    try:
+        proc.wait(timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _truncate_and_spill(
@@ -83,6 +91,7 @@ def run_command(
     env_resolver: ProjectEnvResolver | None = None,
     workspace: LocalWorkspace | None = None,
     spill_dir: str | Path | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Execute a terminal command inside the workspace with guardrails and observation."""
     root = resolve_repo_path(repo_path)
@@ -159,6 +168,7 @@ def run_command(
         popen_kwargs["start_new_session"] = True
 
     timed_out = False
+    cancelled = False
     stdout_raw = ""
     stderr_raw = ""
     exit_code: int | None = None
@@ -166,29 +176,51 @@ def run_command(
 
     proc: subprocess.Popen[str] | None = None
     try:
-        proc = subprocess.Popen(command, **popen_kwargs)
-        try:
-            stdout_raw, stderr_raw = proc.communicate(timeout=timeout_sec)
-            exit_code = proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            _terminate_process_tree(proc)
-            try:
-                out_tail, err_tail = proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                out_tail, err_tail = "", ""
-            raw_out = exc.stdout or ""
-            raw_err = exc.stderr or ""
-            if isinstance(raw_out, bytes):
-                raw_out = raw_out.decode("utf-8", errors="replace")
-            if isinstance(raw_err, bytes):
-                raw_err = raw_err.decode("utf-8", errors="replace")
-            stdout_raw = raw_out + (out_tail or "")
-            stderr_raw = raw_err + (err_tail or "")
-            error = {
-                "type": "timeout",
-                "message": f"命令执行超时（>{timeout_sec}s），已终止进程树。",
-            }
+        if cancel_check is not None and cancel_check():
+            cancelled = True
+            error = {"type": "cancelled", "message": "命令执行已被用户中断。"}
+        else:
+            proc = subprocess.Popen(command, **popen_kwargs)
+            out_buf: list[str] = []
+            err_buf: list[str] = []
+
+            def _drain(stream: Any, bucket: list[str]) -> None:
+                if stream is None:
+                    return
+                try:
+                    bucket.append(stream.read())
+                except OSError:
+                    pass
+
+            t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf), daemon=True)
+            t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf), daemon=True)
+            t_out.start()
+            t_err.start()
+
+            deadline = perf_counter() + timeout_sec
+            while proc.poll() is None:
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    _terminate_process_tree(proc)
+                    error = {"type": "cancelled", "message": "命令执行已被用户中断，已终止进程树。"}
+                    break
+                if perf_counter() >= deadline:
+                    timed_out = True
+                    _terminate_process_tree(proc)
+                    error = {
+                        "type": "timeout",
+                        "message": f"命令执行超时（>{timeout_sec}s），已终止进程树。",
+                    }
+                    break
+                time.sleep(0.05)
+
+            join_timeout = 0.3 if (timed_out or cancelled) else 5.0
+            t_out.join(timeout=join_timeout)
+            t_err.join(timeout=join_timeout)
+            stdout_raw = "".join(out_buf)
+            stderr_raw = "".join(err_buf)
+            if not timed_out and not cancelled:
+                exit_code = proc.returncode
     except OSError as exc:
         error = {"type": "execution_error", "message": str(exc)}
 
@@ -224,9 +256,13 @@ def run_command(
         f"命令执行成功 (exit=0, {duration_sec}s)。"
         if ok
         else (
-            f"命令执行超时 (>{timeout_sec}s)。"
-            if timed_out
-            else f"命令执行失败 (exit={exit_code}, {duration_sec}s)。"
+            "命令执行已被中断。"
+            if cancelled
+            else (
+                f"命令执行超时 (>{timeout_sec}s)。"
+                if timed_out
+                else f"命令执行失败 (exit={exit_code}, {duration_sec}s)。"
+            )
         )
     )
     if command_changes:
@@ -247,6 +283,7 @@ def run_command(
             "repo_path": str(root),
             "exit_code": exit_code,
             "timed_out": timed_out,
+            "cancelled": cancelled,
             "duration_sec": duration_sec,
             "stdout": stdout,
             "stderr": stderr,

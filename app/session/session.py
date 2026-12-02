@@ -59,7 +59,11 @@ class Session:
         self.workspace: Any = (
             workspace
             if workspace is not None
-            else LocalWorkspace(self.repo_path, backup_dir=self.backups_dir)
+            else LocalWorkspace(
+                self.repo_path,
+                backup_dir=self.backups_dir,
+                state_path=self.session_dir / "workspace_state.json",
+            )
         )
         self.env_resolver = ProjectEnvResolver(
             self.repo_path,
