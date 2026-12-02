@@ -68,9 +68,10 @@ def run_benchmark_task(
     llm_cfg = llm_config if llm_config is not None else LLMConfig.from_policy(policy)
 
     root = Path(repo_root).resolve()
-    task_runs_dir = root / "logs" / "trajectories" / task.task_id
+    trajectories_root = root / "logs" / "trajectories"
+    task_runs_dir = trajectories_root / task.task_id
     run_id = next_run_id(task_runs_dir)
-    run_paths = build_run_paths(root, task.task_id, run_id)
+    run_paths = build_run_paths(trajectories_root, task.task_id, run_id)
     run_paths.run_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(task_file, run_paths.run_dir / "task.json")
 

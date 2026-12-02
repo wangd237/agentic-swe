@@ -335,6 +335,11 @@ def test_fix6_eval_adapter_verifies_configured_test_and_stages_new_files(tmp_pat
     good_out = run_benchmark_task(task_path=task_path, repo_root=repo_root, client=good_client)
     assert good_out["result"]["final_status"] == "success"
     assert good_out["result"]["configured_test_passed"] is True
+    # Regression guard: run_dir must live under <repo_root>/logs/trajectories/<task_id>/<run_id>
+    # so read-only container roots (where only /run/logs is writable) never fail with EROFS.
+    expected_parent = repo_root / "logs" / "trajectories" / "unit_eval_fix6"
+    assert Path(good_out["run_dir"]).parent == expected_parent
+    assert not (repo_root / "unit_eval_fix6").exists()
     diff = subprocess.check_output(
         ["git", "-C", str(Path(good_out["run_dir"]) / "workspace"), "diff", "initial", "--"],
         text=True,
