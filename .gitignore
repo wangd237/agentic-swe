@@ -56,3 +56,8 @@ logs/run_*.txt
 
 # 面试准备私有文档（不上传）
 docs/
+
+# 本地下载/准备的外部工具与大型 benchmark working copies
+benchmarks/repos/
+benchmarks/tasks/
+benchmarks/swebench_verified/
