@@ -9,6 +9,9 @@ dependencies = [
     "openai>=1.0",
 ]
 
+[project.scripts]
+agentic-swe = "app.cli.main:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
@@ -31,8 +34,6 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 # tests 里 sys.path 注入必须先于业务 import，E402 是预期结构
 "tests/*" = ["E402"]
-# patcher.py 是历史 rule-based 策略库，Day 3 将瘦身，不逐行修长行
-"app/agent/patcher.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app", "evals", "scripts"]

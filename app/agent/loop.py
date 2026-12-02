@@ -126,6 +126,7 @@ class AgentLoop:
         self,
         user_message: str,
         *,
+        stream: bool = False,
         cancel_check: Callable[[], bool] | None = None,
     ) -> TurnResult:
         """Process one user request across up to `config.max_turns` internal tool-call steps."""
@@ -164,11 +165,22 @@ class AgentLoop:
                 self.session.sync_messages(reason="context_compaction")
                 self.session.emit("context_compaction", message_count=len(self.session.messages))
 
-            response = self.client.create_message(
-                system_prompt=self.system_prompt,
-                messages=self.session.messages,
-                tools=self.tools,
-            )
+            if stream and callable(getattr(self.client, "create_message_stream", None)):
+                response = self.client.create_message_stream(
+                    system_prompt=self.system_prompt,
+                    messages=self.session.messages,
+                    tools=self.tools,
+                    on_text_delta=lambda delta: self.session.emit(
+                        "text_delta", text=delta, step=turns_used
+                    ),
+                    cancel_check=cancel_check,
+                )
+            else:
+                response = self.client.create_message(
+                    system_prompt=self.system_prompt,
+                    messages=self.session.messages,
+                    tools=self.tools,
+                )
             turn_llm_calls += 1
             self.session.total_llm_calls += 1
             total_tok, prompt_tok = self._usage_ints(response)
@@ -178,6 +190,27 @@ class AgentLoop:
             if prompt_tok is not None:
                 self.session.prompt_tokens += prompt_tok
                 self.context.record_prompt_usage(self.session.messages, prompt_tok)
+
+            if response.get("cancelled") or (cancel_check is not None and cancel_check()):
+                partial = self._extract_text(self._normalize_blocks(response))
+                if partial:
+                    final_text = partial
+                    self.session.messages.append(
+                        {"role": "assistant", "content": [{"type": "text", "text": partial}]}
+                    )
+                    self.session.sync_messages(reason="assistant_cancelled")
+                stopped_reason = "cancelled"
+                self.session.record_turn_metrics(
+                    {
+                        "step": turns_used,
+                        "stopped_reason": stopped_reason,
+                        "elapsed_sec": round(perf_counter() - started, 3),
+                        "llm_calls": self.session.total_llm_calls,
+                        "total_tokens": self.session.total_tokens,
+                        "workspace_generation": getattr(self.session.workspace, "generation", 0),
+                    }
+                )
+                break
 
             blocks = self._normalize_blocks(response)
             text = self._extract_text(blocks)

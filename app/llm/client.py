@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 from app.llm.config import DEFAULT_LLM_CONFIG, LLMConfig
 
@@ -236,3 +236,111 @@ class OpenAICompatibleChatClient:
             tools=self._tools_to_openai(tools),
         )
         return self._normalize_openai_response(response)
+
+    def create_message_stream(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        on_text_delta: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Stream chat completion deltas, assembling text and tool_calls with cancellation support."""
+        client = self._ensure_client()
+        req_kwargs: dict[str, Any] = {
+            "model": self.llm_config.model,
+            "temperature": self.llm_config.temperature,
+            "max_tokens": self.llm_config.max_output_tokens,
+            "messages": self._messages_to_openai(
+                system_prompt=system_prompt,
+                messages=messages,
+            ),
+            "tools": self._tools_to_openai(tools),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        try:
+            stream = client.chat.completions.create(**req_kwargs)
+        except Exception:
+            # Some OpenAI-compatible providers reject stream_options; retry without it.
+            req_kwargs.pop("stream_options", None)
+            stream = client.chat.completions.create(**req_kwargs)
+
+        text_parts: list[str] = []
+        tool_calls_by_index: dict[int, dict[str, str]] = {}
+        usage_obj: Any = None
+        cancelled = False
+
+        try:
+            for chunk in stream:
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    break
+                chunk_usage = getattr(chunk, "usage", None)
+                if chunk_usage is not None:
+                    usage_obj = chunk_usage
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if delta is None:
+                    continue
+                delta_text = getattr(delta, "content", None)
+                if delta_text:
+                    text_parts.append(delta_text)
+                    if on_text_delta is not None:
+                        on_text_delta(delta_text)
+                for tc in getattr(delta, "tool_calls", None) or []:
+                    idx = int(getattr(tc, "index", 0) or 0)
+                    entry = tool_calls_by_index.setdefault(
+                        idx, {"id": "", "name": "", "arguments": ""}
+                    )
+                    tc_id = getattr(tc, "id", None)
+                    if tc_id:
+                        entry["id"] = tc_id
+                    fn = getattr(tc, "function", None)
+                    if fn is not None:
+                        fn_name = getattr(fn, "name", None)
+                        if fn_name:
+                            entry["name"] += fn_name
+                        fn_args = getattr(fn, "arguments", None)
+                        if fn_args:
+                            entry["arguments"] += fn_args
+        finally:
+            close_fn = getattr(stream, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+        content: list[dict[str, Any]] = []
+        full_text = "".join(text_parts)
+        if full_text:
+            content.append({"type": "text", "text": full_text})
+        if not cancelled:
+            for idx in sorted(tool_calls_by_index):
+                entry = tool_calls_by_index[idx]
+                if not entry["name"]:
+                    continue
+                try:
+                    parsed_input = json.loads(entry["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    parsed_input = {}
+                content.append(
+                    {
+                        "type": "tool_use",
+                        "id": entry["id"] or f"call_{idx}",
+                        "name": entry["name"],
+                        "input": parsed_input if isinstance(parsed_input, dict) else {},
+                    }
+                )
+
+        normalized: dict[str, Any] = {"content": content}
+        usage = self._normalize_usage(usage_obj)
+        if usage:
+            normalized["usage"] = usage
+        if cancelled:
+            normalized["cancelled"] = True
+        return normalized
