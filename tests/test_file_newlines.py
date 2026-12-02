@@ -87,6 +87,7 @@ def test_read_edit_diff_and_patch_round_trip(tmp_path, monkeypatch):
     clean = tmp_path / "clean"
     clean.mkdir()
     (clean / path.name).write_bytes(before)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     subprocess.run(["git", "apply", "--check", str(patch)], cwd=clean, check=True)
     subprocess.run(["git", "apply", str(patch)], cwd=clean, check=True)
     assert (clean / path.name).read_bytes() == after

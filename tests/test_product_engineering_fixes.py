@@ -341,3 +341,45 @@ def test_fix6_eval_adapter_verifies_configured_test_and_stages_new_files(tmp_pat
     )
     assert "helper.py" in diff
     assert "return 2" in diff
+
+
+def test_temp_dirs_ignored_in_workspace_changes_and_probe_exclude_dirs(tmp_path: Path) -> None:
+    from app.tools.builtin.run_probe import run_probe
+    from app.workspace import LocalWorkspace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("X = 1\n", encoding="utf-8")
+    (repo / "heavy_corpus").mkdir()
+    (repo / "heavy_corpus" / "giant.txt").write_text("big\n", encoding="utf-8")
+
+    # 1. .pytest_tmp files created by terminal commands must not pollute command_modified_files
+    ws = LocalWorkspace(repo)
+    try:
+        res = run_command(
+            repo,
+            command=(
+                f'"{sys.executable}" -c "import pathlib; '
+                'p = pathlib.Path(\'.pytest_tmp/sub\'); p.mkdir(parents=True, exist_ok=True); '
+                '(p / \'tmp.txt\').write_text(\'noise\')"'
+            ),
+            workspace=ws,
+        )
+        assert res["ok"] is True
+        assert ws.command_modified_files == []
+        assert res["data"]["command_changes"] is None
+    finally:
+        ws.close()
+
+    # 2. run_probe exclude_dirs skips copying excluded directory
+    probe_res = run_probe(
+        str(repo),
+        code=(
+            "import pathlib\n"
+            "assert pathlib.Path('app.py').is_file()\n"
+            "assert not pathlib.Path('heavy_corpus').exists()\n"
+        ),
+        exclude_dirs=("heavy_corpus",),
+    )
+    assert probe_res["ok"] is True
+

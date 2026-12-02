@@ -399,6 +399,7 @@ class ProductToolRuntime:
                 timeout_sec=int(tool_input.get("timeout_sec", 30)),
                 test_command=self.session.config.explicit_test_command,
                 cancel_check=cancel_check,
+                exclude_dirs=self.session.config.probe_exclude_dirs,
             )
             evidence = record_test_evidence(
                 self.session.state,

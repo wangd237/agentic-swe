@@ -367,7 +367,11 @@ class LocalWorkspace:
         snapshot: dict[str, tuple[int, int]] = {}
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = [
-                name for name in dirnames if name not in DEFAULT_IGNORED_DIRS
+                name
+                for name in dirnames
+                if name not in DEFAULT_IGNORED_DIRS
+                and not name.startswith(".pytest_tmp")
+                and not name.endswith(".egg-info")
             ]
             base = Path(dirpath)
             for filename in filenames:

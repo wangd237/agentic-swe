@@ -56,9 +56,43 @@ def _isolated_copy_function():
     return copy_file
 
 
+DEFAULT_PROBE_IGNORE_PATTERNS: tuple[str, ...] = (
+    ".git",
+    "__pycache__",
+    ".pytest_cache",
+    ".pytest_tmp*",
+    ".venv",
+    "venv",
+    ".tox",
+    ".nox",
+    "node_modules",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".eggs",
+    "build",
+    "dist",
+    "*.egg-info",
+)
+
+
+def _probe_ignore_patterns(exclude_dirs: tuple[str, ...] | list[str] | None = None) -> tuple[str, ...]:
+    patterns: list[str] = list(DEFAULT_PROBE_IGNORE_PATTERNS)
+    env_raw = os.environ.get("AGENTIC_SWE_PROBE_EXCLUDE_DIRS", "")
+    for item in env_raw.split(","):
+        cleaned = item.strip()
+        if cleaned and cleaned not in patterns:
+            patterns.append(cleaned)
+    for item in exclude_dirs or ():
+        cleaned = str(item).strip()
+        if cleaned and cleaned not in patterns:
+            patterns.append(cleaned)
+    return tuple(patterns)
+
+
 def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
               test_command: str | None = None,
-              cancel_check: Callable[[], bool] | None = None) -> dict:
+              cancel_check: Callable[[], bool] | None = None,
+              exclude_dirs: tuple[str, ...] | list[str] | None = None) -> dict:
     root = Path(repo_path).resolve()
     probe_id = hashlib.sha256(code.encode("utf-8")).hexdigest()
     started = perf_counter()
@@ -75,9 +109,9 @@ def run_probe(repo_path: str, *, code: str, timeout_sec: int = 30,
             base = Path(directory)
             shadow = base / "project"
             copy_started = perf_counter()
-            shutil.copytree(root, shadow, copy_function=_isolated_copy_function(), ignore=shutil.ignore_patterns(
-                ".git", "__pycache__", ".pytest_cache", ".venv", "venv", ".tox", ".nox", "node_modules",
-                ".mypy_cache", ".ruff_cache", ".eggs"))
+            ignore_patterns = _probe_ignore_patterns(exclude_dirs)
+            shutil.copytree(root, shadow, copy_function=_isolated_copy_function(),
+                            ignore=shutil.ignore_patterns(*ignore_patterns))
             data["copy_duration_sec"] = round(perf_counter() - copy_started, 4)
             script = base / "probe.py"
             script.write_text(code, encoding="utf-8")

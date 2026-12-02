@@ -7,11 +7,20 @@ DEFAULT_IGNORED_DIRS = {
     ".git",
     "__pycache__",
     ".pytest_cache",
+    ".pytest_tmp",
     ".mypy_cache",
     ".ruff_cache",
+    ".hypothesis",
+    ".tox",
+    ".nox",
+    ".eggs",
+    ".cache",
     ".venv",
     "venv",
     "node_modules",
+    "build",
+    "dist",
+    "htmlcov",
 }
 
 TEXT_FILE_EXTENSIONS = {

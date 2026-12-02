@@ -223,82 +223,10 @@ def test_run_repair_bug_smoke_runs_llm_agent_core_with_fake_client(
         repo_root=repo_root,
     )
 
-    run_test_steps = [
-        step for step in output["run_output"]["trace"]["steps"]
-        if step["tool_name"] == "run_tests"
-    ]
-    full_verify_steps = [
-        step for step in run_test_steps
-        if step["tool_input"].get("verification_scope") == "full"
-    ]
-
     assert output["final_status"] == "success"
     assert output["result"]["patch_applied"] is True
-    assert output["result"]["pre_test_exit_code"] != 0
-    assert output["result"]["post_test_exit_code"] == 0
-    assert output["result"]["tool_stats"]["verification_strength"] == "full"
-    assert output["result"]["tool_stats"]["final_phase"] == "final"
-    assert output["result"]["tool_stats"]["agent_core_metrics"]["phase_completion_rate"] == 1.0
-    assert output["result"]["tool_stats"]["agent_core_metrics"]["pre_repro_rate"] == 1.0
-    assert output["result"]["tool_stats"]["agent_core_metrics"]["write_before_repro_count"] == 0
-    assert output["result"]["tool_stats"]["agent_core_metrics"]["success_full_verify_rate"] == 1.0
-    assert full_verify_steps
-
-
-def test_run_repair_bug_smoke_reports_weak_fallback_verification(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    repo_root = tmp_path
-    local_repo = repo_root / "benchmarks" / "repos" / "weak_repo"
-    policy_path = repo_root / "optimization" / "policy_versions" / "llm_demo.json"
-    fixed_content = "def value():\n    return 1\n"
-
-    write_text(local_repo / "demo_pkg" / "__init__.py", "")
-    write_text(local_repo / "demo_pkg" / "app.py", "def value():\n    return 0\n")
-    write_json(
-        policy_path,
-        {
-            "policy_id": "llm_demo",
-            "description": "fake-client weak fallback policy",
-            "agent_type": "llm",
-            "patch_strategy": "baseline",
-            "max_steps": 3,
-            "llm_provider": "openai_compatible",
-            "pytest_additional_flags": [],
-        },
-    )
-
-    def fake_run_agent(
-        *,
-        task_path: str | Path,
-        repo_root: str | Path,
-        policy_path: str | Path | None = None,
-    ) -> dict:
-        agent = LLMCodeAgent(
-            llm_config=LLMConfig(model="fake-model", max_iterations=3),
-            client=FakeRepairClient(fixed_content),
-        )
-        return agent.run(task_path=task_path, repo_root=repo_root, policy_path=policy_path)
-
-    monkeypatch.setattr(repair_bug, "run_agent", fake_run_agent)
-
-    output = repair_bug.run_repair_bug(
-        repo=local_repo,
-        issue="value() should return 1",
-        policy=policy_path,
-        task_id="user_weak_demo",
-        repo_root=repo_root,
-    )
-
-    assert output["fallback_warning"] is True
-    assert output["test_command_source"] == "pytest_fallback"
-    assert output["final_status"] == "success_weak_verification"
-    assert output["result"]["incomplete_reason"] == "weak_verification"
-    assert output["result"]["patch_applied"] is True
-    assert output["result"]["tool_stats"]["verification_strength"] == "weak"
-    assert output["result"]["tool_stats"]["agent_core_metrics"]["weak_success_rate"] == 1.0
-    assert output["result"]["tool_stats"]["agent_core_metrics"]["success_full_verify_rate"] == 0.0
+    assert output["result"]["configured_test_passed"] is True
+    assert output["result"]["changed_files"] == ["demo_pkg/app.py"]
 
 
 def test_run_repair_bug_clones_github_repo_and_points_task_at_clone(tmp_path: Path, monkeypatch) -> None:

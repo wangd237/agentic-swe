@@ -177,6 +177,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--auto-approve", action="store_true", help="Auto-approve non-destructive writes/commands (hard safety boundaries still apply).")
     parser.add_argument("--max-turns", type=int, default=32, help="Maximum internal LLM steps per user turn.")
     parser.add_argument("--budget-sec", type=float, default=None, help="Optional advisory wall-clock budget per turn in seconds.")
+    parser.add_argument(
+        "--probe-exclude",
+        action="append",
+        default=[],
+        help="Directory name/glob to exclude when run_probe copies the repository (repeatable or comma-separated).",
+    )
     parser.add_argument("--no-stream", action="store_true", help="Disable streaming text output.")
     parser.add_argument("--list-sessions", action="store_true", help="List saved sessions and exit.")
     parser.add_argument("--once", type=str, default=None, help="Run a single user request non-interactively and exit.")
@@ -212,11 +218,19 @@ def run_cli(
     LLMConfig.load_env_file(Path(__file__).resolve().parents[2])
     LLMConfig.load_env_file(Path.home() / ".agentic_swe")
 
+    probe_excludes: list[str] = []
+    for raw_item in args.probe_exclude or []:
+        for part in str(raw_item).split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in probe_excludes:
+                probe_excludes.append(cleaned)
+
     approval_mode = "auto" if args.auto_approve else "ask"
     config = AgentConfig.from_env(
         max_turns=args.max_turns,
         wall_clock_budget_sec=args.budget_sec,
         approval_mode=approval_mode,
+        probe_exclude_dirs=tuple(probe_excludes),
     )
 
     approver = make_cli_approver(input_fn=input_fn, out=stream_out) if approval_mode == "ask" else None

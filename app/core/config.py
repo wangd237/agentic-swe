@@ -22,6 +22,7 @@ class AgentConfig:
     enable_proactive_verification: bool = True
     enable_autonomous_convergence: bool = True
     explicit_test_command: str | None = None
+    probe_exclude_dirs: tuple[str, ...] = ()
     llm: LLMConfig = field(default_factory=LLMConfig)
 
     @classmethod
@@ -33,6 +34,7 @@ class AgentConfig:
         wall_clock_budget_sec: float | None = None,
         approval_mode: ApprovalMode = "ask",
         explicit_test_command: str | None = None,
+        probe_exclude_dirs: tuple[str, ...] | list[str] | None = None,
     ) -> "AgentConfig":
         """Build an AgentConfig using environment variables (and optional .env file)."""
         if env_root is not None:
@@ -53,11 +55,21 @@ class AgentConfig:
         env_ctx = os.environ.get(llm.context_window_env, "").strip()
         if env_ctx.isdigit() and int(env_ctx) > 0:
             llm.context_window_tokens = int(env_ctx)
+        excludes: list[str] = []
+        for item in os.environ.get("AGENTIC_SWE_PROBE_EXCLUDE_DIRS", "").split(","):
+            cleaned = item.strip()
+            if cleaned and cleaned not in excludes:
+                excludes.append(cleaned)
+        for item in probe_exclude_dirs or ():
+            cleaned = str(item).strip()
+            if cleaned and cleaned not in excludes:
+                excludes.append(cleaned)
         return cls(
             max_turns=max_turns,
             wall_clock_budget_sec=wall_clock_budget_sec,
             approval_mode=approval_mode,
             explicit_test_command=explicit_test_command,
+            probe_exclude_dirs=tuple(excludes),
             llm=llm,
         )
 
